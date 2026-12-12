@@ -7,9 +7,9 @@
   <strong>简体中文</strong>
 </p>
 
-**DSH Archive Manager** 为 DeepSeek Harness（DSH）Web GUI 增加**彻底删除会话**能力：转录目录、workspace 记账、归档/置顶标记、投影缓存行、派生的子代理会话与 spill 数据一并清除，侧边栏实时更新。
+**DSH Archive Manager** 为 DeepSeek Harness（DSH）Web GUI 增加**彻底删除会话**能力：已存储的转录、workspace 记账、归档/置顶标记、投影缓存行、派生的子代理会话与 spill 数据一并清除，侧边栏实时更新。
 
-自 DSH 0.1.7 起，归档能力已由框架自身提供——`WorkspaceRegistry.archiveSession` / `unarchiveSession`、归档筛选（隐藏 / 显示 / 仅归档）、归档行样式、置顶、会话活动门禁。因此本插件**不再 fork 或替换任何浏览器表面**：官方 `ui-workspace` 行保持组合中的原位，插件只向官方侧边栏贡献一个行菜单动作及其确认对话框。
+归档能力由框架自身提供——`WorkspaceRegistry.archiveSession` / `unarchiveSession`、归档筛选（隐藏 / 显示 / 仅归档）、归档行样式、置顶、会话活动门禁。因此本插件**不再 fork 或替换任何浏览器表面**：官方 `ui-workspace` 行保持组合中的原位，插件只向官方侧边栏贡献一个行菜单动作及其确认对话框。
 
 - Host 半区（内部 `dsh-archive-manager-workspace` / `dsh-archive-manager-projcache`）：`WorkspaceRegistry` 与 `SessionProjectionCache` 子类，新增 `deleteSession` 与 `delete(id)` / `whenIdle()`，以 Typert Remote 端点暴露。
 - Client 半区（内部 `dsh-archive-manager-client`）：小型浏览器 bundle，向 `contextMenus` 贡献一条结构化动作（危险样式「删除会话」，渲染在归档之下），配有 keyed 垃圾桶图标与 `删除会话` 命令，另有 frame 级 `shell.overlay` 确认对话框，内置简体中文与英文。
@@ -46,7 +46,7 @@ npx @deepseek-ai/dsh web
 
 通过 DSH CLI 安装单个 npm 包，它会应用包内根 `cordis.patch.yml`（禁用官方 `workspace`、`session-projection-cache` 两行；插入 `workspace-archive-manager`、`session-projection-cache-archive-manager`、`ui-workspace-archive-manager`）。官方 `ui-workspace` 行保持启用。
 
-插件声明并已验证兼容 DSH `~0.2.3-alpha.2`。它的 `@deepseek-ai/dsh*` 对等依赖即所能运行的发布线；运行时不满足时 harness 会拒绝加载该 bundle，因此为某条线构建的版本不会被装进另一条线。
+插件在 `engines.dsh` 中声明 `^0.3.0-alpha.1`，兼容性只由它决定：运行时不满足时 harness 会拒绝加载该 bundle，因此为某条线构建的版本不会被装进另一条线。它的 `@deepseek-ai/dsh*` 对等依赖仍标明构建与测试所依据的发布线。
 
 ## 概述
 
@@ -54,7 +54,7 @@ npx @deepseek-ai/dsh web
 
 **Archive Manager** 用一层小而严谨的实现解决：
 
-- **一条串行化删除流程**——`deleteSession` 在注册表操作队列内按严格顺序执行：flush → detach（`session/disposed`）→ 等待投影缓存 dispose 写回落盘（`whenIdle`）→ 删除转录目录 → 清除归档与置顶标记 → 移除 workspace 记账 → 删除缓存行 → best-effort 子代理级联与 spill 清理。每个失败步骤都幂等、可重跑，重试即可自愈半删除状态。
+- **一条串行化删除流程**——`deleteSession` 在注册表操作队列内按严格顺序执行：flush → detach（`session/disposed`）→ 等待投影缓存 dispose 写回落盘（`whenIdle`）→ 删除已持久化数据（JSONL 转录目录，或 SQLite 行与路由记录）→ 清除归档与置顶标记 → 移除 workspace 记账 → 删除缓存行 → best-effort 子代理级联与 spill 清理。每个失败步骤都幂等、可重跑，重试即可自愈半删除状态；重试一个已彻底删除的 id 会按官方 `WorkspaceUnknownSessionError` 契约返回未知会话，浏览器已按该契约展示错误。
 - **不重复官方 UI**——归档会话、其筛选、样式与取消归档完全由官方 `ui-workspace` 表面负责；本插件只补上 DSH 尚未提供的那一个动作。
 
 ## 关键性质
@@ -69,7 +69,8 @@ npx @deepseek-ai/dsh web
 | 删除语义 | 彻底删除；live 会话 flush → detach → `session/disposed`；缓存写回先于行删除；子代理级联（仅 `origin: "subagent"`——fork 分支绝不级联） |
 | UI 表面 | 一条结构化 `contextMenus` 动作（图标 + 命令）+ 一个 `shell.overlay` 对话框 |
 | 本地化 | 简体中文（键源）+ 英文 |
-| 测试 | 3 个 `node:test` 套件共 19 个用例（host、client bundle、client remote） |
+| 持久化后端 | JSONL 转录目录；SQLite Segment 存储（`dsh-session-persistence-sqlite`，schema 3） |
+| 测试 | 3 个 `node:test` 套件共 29 个用例（host + SQLite、client bundle、client remote）（host、client bundle、client remote） |
 
 ## 用法
 
@@ -87,6 +88,7 @@ npx @deepseek-ai/dsh web
 1. 会话行的「...」菜单在官方「归档会话」**之下**出现「删除会话」，以分隔线隔开，带垃圾桶图标与快捷键标注。
 2. 确认后该会话从列表消失，且磁盘无残留：
    - `~/.dsh\sessions\…\session-<id>\` 目录不存在；
+   - SQLite 后端：`~/.dsh\sessions\.segments\sessions.sqlite` 中该 id 的 `sessions`、`segments`、`segment_paths`、`events`、`cold_segments` 与派生表行均已删除，路由记录 `.segments\<sha256(id)>.json` 不存在；
    - `~/.dsh\storages\workspace.json` 的 `global.archivedSessionIds`、`global.pinnedSessionIds` 与所有 workspace 的 `sessionIds` 均无该 id；
    - `~/.dsh\storages\session_projcache.json` 的 `tables.sessions` 无该 id。
 3. 取消则一切不变。
@@ -101,7 +103,7 @@ npx @deepseek-ai/dsh web
 
 `ArchiveWorkspaceRegistry extends WorkspaceRegistry`（服务名仍为 `workspaceRegistry`，记账不变量一致，官方方法全部继承），仅新增一个方法：
 
-- `deleteSession(sessionId)`——上文概述的串行化彻底删除：校验 → flush → detach/`session/disposed` → `whenIdle` → 删转录目录 → 清归档/置顶标记 → 移除 workspace 记账 → 删缓存行 → best-effort 级联/spill 清理。
+- `deleteSession(sessionId)`——上文概述的串行化彻底删除：校验 → flush → detach/`session/disposed` → `whenIdle` → 删除已持久化数据（JSONL 转录目录，或 SQLite 行与路由记录）→ 清归档/置顶标记 → 移除 workspace 记账 → 删缓存行 → 重建头部索引 → best-effort 级联/spill 清理。流程用到的私有访问见[私有成员适配层](#私有成员适配层)。
 
 `unarchiveSession`、`archiveSession`、`pinSession`、`unpinSession`、`stopSessionActivity` 均使用官方实现，**刻意不覆写**。
 
@@ -111,17 +113,42 @@ npx @deepseek-ai/dsh web
 
 `ArchiveProjectionCache extends SessionProjectionCache`（服务名仍为 `sessionProjectionCache`、同一 `session_projcache` 域、沿用同一 fail-soft 写路径），新增：
 
-- `delete(id)`——永久删除某会话的投影缓存行（`table.delete`）。
-- `whenIdle()`——等待所有在途 fail-soft checkpoint 写完成。会话 dispose 会触发最后一次写回（`flushSoft(session, "detach")`）；删除流程必须等它落盘**之后**再删行，否则该行会在删除后被写回复活缓存条目。
+- `delete(id)`——通过公开的 `session_projcache` 域句柄（`storageDomain.get('session_projcache').table('sessions').delete`）永久删除某会话的投影缓存行。
+- `whenIdle()`——等待所有在途 checkpoint 写完成。会话 dispose 会触发最后一次写回；删除流程必须等它落盘**之后**再删行，否则该行会在删除后被写回复活缓存条目。
+
+### 私有成员适配层
+
+所有对官方服务的私有访问都集中在 `dsh-archive-manager-workspace/lib/adapters.js`；每个适配函数都标注了成员名、DSH 0.3.0-alpha.1 中的源码位置，以及先核对过的公开替代方案：
+
+| 适配函数 | 私有成员 | 为何没有公开路径 |
+|---|---|---|
+| `enqueueRegistryOperation` | `WorkspaceRegistry.enqueueOperation` | 官方没有通用队列钩子；删除必须与 archive/pin/create/delete 串行。 |
+| `workspaceState` / `setWorkspaceState` | `requireState` / `setState` | 归档集与置顶集需在一次持久化写中同时更新；公开的 archive/unarchive/pin/unpin 会入队，在队列内调用会死锁。 |
+| `rebuildSessionHeaderIndex` | `replaceHeaderIndex` | 头部索引没有公开写入口；它重建所用的列表本身是公开的。 |
+| `detachLiveSession` | `SessionStore.liveEntryFor` + `detachEntered` | `enter()` 返回的 detach disposer 不会交给第三方，且 `SessionStore` / `Session` 接口没有 detach 或 dispose 方法。 |
+| `sqliteStoreOf` | `SqliteSessionPersistence.sqlite` | 持久化接缝没有后端身份成员，也没有公开删除。 |
+
+其余步骤全部使用公开 API：`sessions.flush`、`workspace.detachSession`、`storageDomain.get(name).table(...)`、`sessionPersistence.stat`/`list`。适配函数在成员消失时会抛出具名错误，因此不兼容的升级会让删除失败，而不是静默跳过某一步。
+
+### SQLite 支持与 schema 风险
+
+DSH 0.3 可以用 SQLite Segment 存储取代 JSONL 持久化。该后端没有公开删除：`SessionPersistence` 只有 `create`/`open`/`flush`/`stat`/`list`，且 Segment 行由 append-only 触发器守护。经用户批准的内部连接，`dsh-archive-manager-workspace/lib/sqlite.js` 在数据库文件上以单个 `BEGIN IMMEDIATE` 事务删除一个会话：
+
+- 沿用后端 5 秒 busy timeout，不取独占锁，运行中的 Host 仍可在 WAL 下写其它会话；
+- 先删 `sessions` 行，再删所有引用“已无存活会话可达的 Segment”的行（`events`、`segment_paths`、`cold_segments`、派生表），最后删这些 Segment——fork 子会话共享的前缀会保留到最后一个引用它的会话被删除，同一趟也会回收此前级联留下的孤儿 Segment；
+- 在同一事务内临时删除 schema 的 DELETE 阻断触发器，并在 `COMMIT` 前原样重建；回滚或崩溃会随事务一起恢复它们，写锁保证其它写入者看不到这个窗口；
+- 提交后删除该会话的路由记录（`.segments/<sha256(id)>.json`）、冷归档文件与写锁目录。残留路由记录会让后端拒绝所有 `list()`，因此这一步不是 best-effort。
+
+**风险边界。** 该实现依赖后端内部 schema，而 schema 不是公开契约。插件先校验 `application_id`（`0x44535043`）与 `user_version`（`3`），其它值一律拒绝且不改动数据库，因此改变 schema 的 DSH 升级会让删除失效（fail-closed），而不是损坏存储。schema 变化时需要更新 `lib/sqlite.js` 中的 `SCHEMA_VERSION` 与表/触发器预期，以及 `test/host.test.mjs` 内固定的 schema，然后重跑测试。抵达存储的私有字段 `persistence.sqlite.path` 同样隔离在 `lib/adapters.js`。
 
 ### Client 半区（`dsh-archive-manager-client`）
 
-一个手写的自注册 bundle（`window.__ModuleLoader__.load({ id, factory })`），只依赖 shell 平台种子表（`react`、`@deepseek-ai/dsh-client-ui-primitives`）。它贡献：
+一个手写的自注册 bundle（`window.__ModuleLoader__.load({ id, factory })`），只依赖 shell 平台种子表（`react` 19、`@deepseek-ai/dsh-client-ui-primitives`）。它贡献：
 
 - `ctx.contextMenus.register`——一条 `session` 目标动作（`danger`、`separatorBefore`、`afterContent`、order 700、`commandId: archiveManager.deleteSession`），选中后抛出删除请求；图标经 keyed `contextMenu.icon` 槽注册，快捷键经 `ctx.shortcuts` 注册为 `archiveManager.deleteSession`；
 - `sidebar.workspaces.session.menu.item`——不再使用：该旧槽永远渲染在归档之前；
 - `shell.overlay`——frame 级 `Modal` 确认框，因此对话框的生命周期长于打开它的菜单行；
-- `ARCHIVE_MANAGER_REMOTE`——`workspaceRegistry/deleteSession` 描述符，strict codec 遵循 0.2.0 生成契约 `{ mode: 'strict', typeSymbol, create() }`，并用无依赖 shim 实现（bundle 内不引入第二份 zod）。
+- `ARCHIVE_MANAGER_REMOTE`——`workspaceRegistry/deleteSession` 描述符，strict codec 遵循生成的 `{ mode: 'strict', typeSymbol, create() }` 契约，并用无依赖 shim 实现（bundle 内不引入第二份 zod）。
 
 `apply` fiber 为 async：先 `$mount` Remote contribution 再注册 slots，随后用 `ctx.get("remote.workspaceRegistry")` 显式读取（若把 `remote.workspaceRegistry` 声明进 inject，会与同一 fiber 自身的 `$mount` 死锁）。
 
@@ -134,12 +161,14 @@ dsh-archive-manager/
   cordis.patch.yml                # DSH bundle patch（替换两个被扩展的 host 行）
   scripts/check-package.mjs       # 发布预检（pnpm build）
   README.md / README.zh-CN.md     # 双语文档
-  test/                           # node:test 套件（19 个用例）
+  test/                           # node:test 套件（29 个用例）
     host.test.mjs                 # Registry + projcache 行为、typert gateway E2E
     client.test.mjs               # Client bundle 表面 + Remote 描述符 + store
     client-remote.test.mjs        # Client Remote $mount / ctx.get 集成
   dsh-archive-manager-workspace/  # 内部：WorkspaceRegistry 子类 + Remote 方法
-    lib/index.js
+    lib/index.js                  #   删除流程（公开 API + 适配层）
+    lib/adapters.js               #   唯一的私有成员访问点
+    lib/sqlite.js                 #   SQLite Segment 存储行删除
   dsh-archive-manager-projcache/  # 内部：SessionProjectionCache 子类（delete/whenIdle）
     lib/index.js
   dsh-archive-manager-client/     # 内部：删除 UI bundle
@@ -160,7 +189,7 @@ pnpm build    # 发布预检
 pnpm test     # node:test 套件
 ```
 
-覆盖范围：官方归档/取消归档/置顶行为的继承、delete 幂等性与未知 id 报错、记账与归档/置顶标记清理、转录目录删除、live 会话 flush → detach → `session/disposed`、`whenIdle` 先于缓存行删除、子会话级联（仅 `origin: "subagent"`——带 `parentSession` 的 fork 分支绝不级联删除）、原 API 面完好、projcache delete/whenIdle 时序、typert gateway 的 claim 与分发端到端、client bundle 的 Remote 描述符与 store，以及对官方 registry/gateway bundle 的真实 `$mount` + `connection.rpc.call` 集成。`.github/workflows/compat.yml` 在推送到 `main`、`next`、`alpha` 时只测试对应通道；手动运行时跑三条通道的完整矩阵。没有定时任务。
+覆盖范围：官方归档/取消归档/置顶行为的继承、未知 id 报错与可重试的持久化删除、记账与归档/置顶标记清理、转录目录删除、live 会话 flush → detach → `session/disposed`、`whenIdle` 先于缓存行删除、子会话级联（仅 `origin: "subagent"`——带 `parentSession` 的 fork 分支绝不级联删除）、原 API 面完好、projcache delete/whenIdle 时序、typert gateway 的 claim 与分发端到端、client bundle 的 Remote 描述符与 store，以及对官方 registry/gateway bundle 的真实 `$mount` + `connection.rpc.call` 集成。SQLite 删除测试在按后端 schema 3（测试内固定）建立的临时库上运行：断言目标会话的行全部删除、共享的 fork 前缀与其它会话保留、路由记录删除、重复删除为 no-op，且 schema 不匹配时行与记账都不变。`.github/workflows/compat.yml` 在推送到 `main`、`next`、`alpha` 时只测试对应通道；手动运行时跑三条通道的完整矩阵。没有定时任务。
 
 ## 文档
 
