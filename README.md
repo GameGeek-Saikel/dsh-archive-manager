@@ -46,7 +46,7 @@ npx @deepseek-ai/dsh web
 
 This installs the single npm package through the DSH CLI, which applies the package's root `cordis.patch.yml` (disables the stock `workspace` and `session-projection-cache` rows; inserts `workspace-archive-manager`, `session-projection-cache-archive-manager`, and `ui-workspace-archive-manager`). The stock `ui-workspace` row is left enabled.
 
-The plugin declares and is verified against DSH `^0.3.0-alpha.1` in `engines.dsh`, which alone decides compatibility: the harness refuses the bundle when the running runtime falls outside that range, so a version built for one line is never loaded into another. Its `@deepseek-ai/dsh*` peer ranges still name the release line it is built and tested against.
+The plugin declares and is verified against DSH `~0.3.0-rc.1` in `engines.dsh`, which alone decides compatibility: the harness refuses the bundle when the running runtime falls outside that range, so a version built for one line is never loaded into another. Its `@deepseek-ai/dsh*` peer ranges still name the release line it is built and tested against.
 
 ## Overview
 
@@ -118,7 +118,7 @@ The method is exported as a Typert Remote endpoint through the service's `typert
 
 ### Private-member adapters
 
-All private access to shipped services lives in `dsh-archive-manager-workspace/lib/adapters.js`; each adapter names the member, the DSH 0.3.0-alpha.1 source location, and the public alternative that was checked first:
+All private access to shipped services lives in `dsh-archive-manager-workspace/lib/adapters.js`; each adapter names the member, the DSH 0.3 source location, and the public alternative that was checked first:
 
 | Adapter | Private member | Why no public path exists |
 |---|---|---|
