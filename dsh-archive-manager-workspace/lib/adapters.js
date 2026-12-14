@@ -1,7 +1,7 @@
 /**
  * The only module that reaches a private member of a shipped DSH service.
  *
- * Every adapter below was verified against DSH 0.3.0-alpha.1 sources; the
+ * Every adapter below was verified against DSH 0.3.0-rc.2 sources; the
  * public alternative that was checked first is named on each one. Everything
  * else in this plugin calls these functions, so the private surface is one
  * auditable list instead of calls scattered through the deletion flow.
@@ -15,7 +15,7 @@
 function unsupported(service, member, memberKind) {
 	throw new Error(
 		`archive-manager: ${service} no longer exposes the ${memberKind} "${member}"; `
-		+ "this plugin was verified against DSH 0.3.0-alpha.1 and refuses to continue"
+		+ "this plugin was verified against DSH 0.3.0-rc.2 and refuses to continue"
 	);
 }
 

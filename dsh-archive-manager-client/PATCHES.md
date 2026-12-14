@@ -5,7 +5,7 @@
 > root package exposes `lib/client.js` through `exports["./client"]` and wires
 > the browser half through the root `package.json` `dsh.client` declaration.
 
-## What changed in 0.3.0 (DSH 0.3.0-alpha.1)
+## What changed in 0.3.0 (DSH 0.3.0-rc.2)
 
 Up to plugin 0.2.0 this directory was a **wholesale fork of the
 `@deepseek-ai/dsh-client-ui-workspace` browser bundle** (12 patch points: a

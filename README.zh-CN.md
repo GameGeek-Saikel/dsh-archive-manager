@@ -46,7 +46,7 @@ npx @deepseek-ai/dsh web
 
 通过 DSH CLI 安装单个 npm 包，它会应用包内根 `cordis.patch.yml`（禁用官方 `workspace`、`session-projection-cache` 两行；插入 `workspace-archive-manager`、`session-projection-cache-archive-manager`、`ui-workspace-archive-manager`）。官方 `ui-workspace` 行保持启用。
 
-插件在 `engines.dsh` 中声明 `^0.3.0-alpha.1`，兼容性只由它决定：运行时不满足时 harness 会拒绝加载该 bundle，因此为某条线构建的版本不会被装进另一条线。它的 `@deepseek-ai/dsh*` 对等依赖仍标明构建与测试所依据的发布线。
+插件在 `engines.dsh` 中声明 `~0.3.0-rc.2`，兼容性只由它决定：运行时不满足时 harness 会拒绝加载该 bundle，因此为某条线构建的版本不会被装进另一条线。它的 `@deepseek-ai/dsh*` 对等依赖仍标明构建与测试所依据的发布线。
 
 ## 概述
 
@@ -118,7 +118,7 @@ npx @deepseek-ai/dsh web
 
 ### 私有成员适配层
 
-所有对官方服务的私有访问都集中在 `dsh-archive-manager-workspace/lib/adapters.js`；每个适配函数都标注了成员名、DSH 0.3.0-alpha.1 中的源码位置，以及先核对过的公开替代方案：
+所有对官方服务的私有访问都集中在 `dsh-archive-manager-workspace/lib/adapters.js`；每个适配函数都标注了成员名、DSH 0.3 中的源码位置，以及先核对过的公开替代方案：
 
 | 适配函数 | 私有成员 | 为何没有公开路径 |
 |---|---|---|
