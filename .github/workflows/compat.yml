@@ -51,7 +51,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 26
 
       - name: Show the DSH lines this run targets
         run: npm view @deepseek-ai/dsh dist-tags --json

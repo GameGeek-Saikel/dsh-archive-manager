@@ -5,15 +5,15 @@
 > root package exposes `lib/client.js` through `exports["./client"]` and wires
 > the browser half through the root `package.json` `dsh.client` declaration.
 
-## What changed in 0.3.0 (DSH 0.1.7)
+## What changed in 0.3.0 (DSH 0.3.0-alpha.1)
 
-Up to 0.2.0 this directory was a **wholesale fork of the
+Up to plugin 0.2.0 this directory was a **wholesale fork of the
 `@deepseek-ai/dsh-client-ui-workspace` browser bundle** (12 patch points: a
 `showArchived` view toggle, archived row styling/badges, guarded open, row
-menus, toasts, plus the Remote contribution). DSH 0.1.7 shipped all of that
+menus, toasts, plus the Remote contribution). DSH shipped all of that
 itself:
 
-| Capability | 0.1.7 official |
+| Capability | DSH official |
 | --- | --- |
 | `WorkspaceRegistry.archiveSession` / `unarchiveSession` | shipped host service |
 | Archived-row filter | `viewOptions.hideArchived` / `showArchived` / `onlyArchived` (three modes, superseding the fork's boolean toggle) |
@@ -28,15 +28,15 @@ only what DSH still lacks: **permanent session deletion**.
 
 `lib/client.js` is a self-registering bundle (`window.__ModuleLoader__.load({ id, factory })`)
 with exactly two runtime requires, both from the shell's platform seed table:
-`react` and `@deepseek-ai/dsh-client-ui-primitives`.
+`react` (React 19) and `@deepseek-ai/dsh-client-ui-primitives`.
 
 1. **Locale** — namespace `archiveManager` (zh source + en).
 2. **Remote contribution** — `ctx.remote.$mount({ package, descriptors })` with
    one descriptor, `workspaceRegistry/deleteSession`. The strict codecs follow
-   the generated 0.1.7 contract `{ mode: 'strict', typeSymbol, create() }`; the
+   the generated `{ mode: 'strict', typeSymbol, create() }` contract; the
    `create()` factory returns a tiny hand-written schema, so no second zod copy
-   enters the bundle. (0.2.0's shims exposed `schema.parse()` only, which
-   0.1.7's registry rejects with "strict codec has no create() factory".)
+   enters the bundle. The shims must expose `create()`: a `schema.parse()`-only
+   codec is rejected with "strict codec has no create() factory".
 3. **`ctx.contextMenus.register`** — one `session`-target action
    (`danger: true`, `separatorBefore: true`, `afterContent: true`, order 700,
    `commandId: 'archiveManager.deleteSession'`) that raises the request. The

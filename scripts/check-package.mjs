@@ -12,6 +12,8 @@ const required = [
   "lib/index.js",
   "cordis.patch.yml",
   "dsh-archive-manager-workspace/lib/index.js",
+  "dsh-archive-manager-workspace/lib/adapters.js",
+  "dsh-archive-manager-workspace/lib/sqlite.js",
   "dsh-archive-manager-projcache/lib/index.js",
   "dsh-archive-manager-client/lib/index.js",
   "dsh-archive-manager-client/lib/client.js",

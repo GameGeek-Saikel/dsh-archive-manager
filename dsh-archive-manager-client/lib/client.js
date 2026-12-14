@@ -34,7 +34,7 @@ window.__ModuleLoader__.load({
 			"dialog.failed": "Delete failed: {error}"
 		};
 		/**
-		* Strict codec shims for the Remote descriptor. The generated 0.1.7
+		* Strict codec shims for the Remote descriptor. The generated
 		* contract is `{ mode: "strict", typeSymbol, create() }`, where `create`
 		* is the lazy schema factory the Host reflects from; the Client only
 		* validates that shape (the Host owns wire validation), so a tiny
@@ -57,7 +57,7 @@ window.__ModuleLoader__.load({
 		* Remote method added by `dsh-archive-manager-workspace`. Mounted through
 		* `ctx.remote.$mount`; calls ride the typert gateway and reach the
 		* official host service, so the legacy `/api/workspace.*` gateway stays
-		* untouched. DSH 0.1.7 ships archive/unarchive itself, so this
+		* untouched. DSH ships archive/unarchive itself, so this
 		* contribution declares nothing else.
 		*/
 		const ARCHIVE_MANAGER_REMOTE = {
@@ -194,7 +194,7 @@ window.__ModuleLoader__.load({
 		}
 		/**
 		* Register the dictionaries, mount the deletion Remote, and contribute the
-		* row action plus its frame-wide confirmation. DSH 0.1.7's own workspace
+		* row action plus its frame-wide confirmation. DSH's own workspace
 		* UI owns archived rows and unarchiving, so nothing here duplicates it.
 		* @param ctx - client root context.
 		* @returns disposer that withdraws the Remote contribution.

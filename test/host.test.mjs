@@ -1,20 +1,23 @@
 // dsh-archive-manager host self-tests (node:test).
 //
-// Resolution: the test tree contains a `node_modules` junction to the dsh
-// flat module fallback (`%USERPROFILE%\.dsh\profiles\node_modules`), so the
-// real @deepseek-ai packages resolve to the SAME copies the running harness
-// uses. Run: `node --test test/` from the dsh-archive-manager directory.
+// Resolution: the suite imports the @deepseek-ai packages pinned as this
+// branch's devDependencies for its declared DSH line, so the assertions run
+// against the same package versions the plugin declares. Run: `pnpm test` (or
+// `node --test test/*.test.mjs`) from the dsh-archive-manager directory.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, realpathSync, existsSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Context, Service } from "@deepseek-ai/cordis";
 import { WorkspaceUnknownSessionError } from "@deepseek-ai/dsh-workspace";
 import { TypertRegistry } from "@deepseek-ai/dsh-typert-registry";
 import { TypertGatewayService } from "@deepseek-ai/dsh-api-gateway";
 import { ArchiveWorkspaceRegistry } from "../dsh-archive-manager-workspace/lib/index.js";
 import { ArchiveProjectionCache } from "../dsh-archive-manager-projcache/lib/index.js";
+import { deleteSqliteSession } from "../dsh-archive-manager-workspace/lib/sqlite.js";
 
 const SID = (n) => `session-${String(n).padStart(5, "0")}-0000-0000-0000-000000000000`;
 
@@ -100,10 +103,12 @@ function buildRoot({ headers = [], workspaces = {}, archived = [], live = [] } =
 		// The listing is derived from what is actually on disk, exactly like the
 		// JSONL backend: a deleted transcript stops being listed.
 		list: async () => persistence.headers.filter((h) => existsSync(located.get(h.id))).map((h) => ({ header: h })),
-		locate: (meta) => {
-			const path = located.get(meta.id);
-			if (path === void 0) throw new Error(`no transcript for ${meta.id}`);
-			return { kind: "jsonl", path };
+		// The public snapshot carries the backend-resolved artifact location;
+		// the plugin resolves a JSONL transcript from it and nothing else.
+		stat: async (id) => {
+			const idHeader = canonicalHeaders.find((h) => h.id === id);
+			if (idHeader === void 0 || !existsSync(located.get(id))) return void 0;
+			return { header: idHeader, revision: `rev:${id}`, location: { kind: "jsonl", path: located.get(id) } };
 		}
 	};
 	const cacheCalls = { deleted: [], idleAwaited: 0 };
@@ -125,7 +130,12 @@ function buildRoot({ headers = [], workspaces = {}, archived = [], live = [] } =
 		flushed: [],
 		detached: []
 	};
-	ctx.provide("storageDomain", { open: async (spec) => domain });
+	// The facility's public `get(name)` lookup is what the projection-cache row
+	// deletion and the accounting-trace probe use; `open` remains for init.
+	ctx.provide("storageDomain", {
+		open: async () => domain,
+		get: (name) => name === "workspace" ? domain : void 0
+	});
 	ctx.provide("sessionPersistence", persistence);
 	ctx.provide("sessionProjectionCache", projCache);
 	ctx.provide("sessions", sessions);
@@ -168,7 +178,7 @@ test("shipped archive/unarchive/pin behavior is inherited unchanged", async () =
 		workspaces: { [A]: workspace("D:\\proj-a", [s1, s2]) }
 	});
 	const registry = await mountWorkspaceRegistry(env);
-	// DSH 0.2.0 ships the archive set itself; the fork must not shadow it.
+	// The shipped registry owns the archive set; the fork must not shadow it.
 	await registry.archiveSession(s1);
 	assert.deepEqual(env.global.archivedSessionIds, [s1]);
 	await registry.archiveSession(s1); // idempotent
@@ -189,6 +199,19 @@ test("deleteSession rejects unknown sessions", async () => {
 	const env = buildRoot({ headers: [header(s1, cwdA)], workspaces: { [A]: workspace("D:\\proj-a", [s1]) } });
 	const registry = await mountWorkspaceRegistry(env);
 	await assert.rejects(() => registry.deleteSession(sUnknown), WorkspaceUnknownSessionError);
+});
+
+test("deleteSession refuses when the stored snapshot carries no artifact path", async () => {
+	const env = buildRoot({ headers: [header(s1, cwdA)], workspaces: { [A]: workspace("D:\\proj-a", [s1]) } });
+	// A snapshot without `location` is a backend that cannot name its artifact;
+	// accounting must not change while the log may survive.
+	env.persistence.stat = async (id) => id === s1
+		? { header: header(s1, cwdA), revision: `rev:${id}` }
+		: void 0;
+	const registry = await mountWorkspaceRegistry(env);
+	await assert.rejects(() => registry.deleteSession(s1), /reports no stored artifact path/);
+	assert.equal(existsSync(env.located.get(s1)), true, "a failed resolution leaves the transcript intact");
+	assert.deepEqual(env.cacheCalls.deleted, [], "no accounting is touched before the transcript is gone");
 });
 
 test("deleteSession removes transcript, archive marker, accounts, and cache row (stray + accounted)", async () => {
@@ -250,7 +273,7 @@ test("deleteSession on a COLD session relays api-session/removed and forgets the
 	assert.deepEqual(env.table.get(A).sessionIds, [s1]);
 	// The header index is rebuilt from storage, so the deleted identity is no
 	// longer "known" and a later bootstrap cannot re-index it into 「未分组」.
-	assert.equal(await registry.sessionKnown(s2), false);
+	assert.equal(await registry.sessionExists(s2), false, "the stored session is no longer known");
 	assert.equal(registry.list().length, 1);
 });
 
@@ -293,20 +316,22 @@ test("ArchiveProjectionCache delete(id) + whenIdle ordering", async () => {
 	const ctx = new Context();
 	const table = new FakeTable({});
 	const domain = new FakeDomain({ sessions: table }, null);
-	ctx.provide("storageDomain", { open: async () => domain });
-	ctx.provide("sessionProjections", {
-		checkpoint: () => ({ title: { ver: 1, seq: 9, val: "t" } }),
-		viewCheckpoint: (rows) => Object.fromEntries(Object.entries(rows).map(([k, v]) => [k, v.val]))
+	ctx.provide("storageDomain", {
+		open: async () => domain,
+		get: (name) => name === "session_projcache" ? domain : void 0
 	});
-	ctx.provide("sessionPersistence", { list: async () => [] });
-	ctx.provide("sessions", { get: () => void 0 });
+	// The cache reads the state cut through the Session view and flushes only
+	// sessions this store owns; a detached fixture drives neither path.
+	ctx.provide("sessions", { get: () => void 0, flush: async () => false });
 	const cache = new ArchiveProjectionCache(ctx, { writeEveryEvents: 200, writeIntervalMs: 5000 });
 	await cache[Service.init]();
-	// The cache binds a row to the session's log identity, which the current
-	// DSH reads from `session.header` plus `inheritedEventCount` — a session
-	// fixture must carry the exact cut or the write is contained as an error.
-	const session = { id: s3, header: header(s3, cwdB, { isSeeded: false }), inheritedEventCount: 0, events: [] };
-	await cache.put(s3, { createdAt: 1700000000000, cwd: cwdB }, { title: { ver: 1, seq: 9, val: "t" } });
+	const session = {
+		id: s3,
+		header: header(s3, cwdB, { version: 1, isSeeded: false }),
+		inheritedEventCount: 0,
+		readonlyView: () => ({ getStates: () => ({ meta: { title: { stateVersion: 1, seq: 9 } }, states: { title: "t" } }) })
+	};
+	await cache.write(session);
 	assert.ok(table.has(s3));
 	await cache.delete(s3);
 	assert.ok(!table.has(s3));
@@ -338,7 +363,7 @@ test("typert gateway SRC: claim + dispatch for deleteSession end to end", async 
 	await tick(); // ctx.inject registers the interceptor asynchronously
 	assert.ok(captured, "gateway must register a /api interceptor");
 	assert.equal(captured.channel, "/api");
-	// DSH 0.2.1 passes the admitted Peer as the interceptor handler's fourth
+	// The gateway passes the admitted Peer as the interceptor handler's fourth
 	// argument; the plugin-visible dispatch only needs a live owner identity.
 	const peer = { signal: new AbortController().signal, principal: { kind: "owner" }, interactions: "answer", ctx: env.ctx };
 	// The one added endpoint is claimed; everything else stays where it was.
@@ -373,4 +398,359 @@ test("legacy workspaceRegistry API surface is intact", async () => {
 	assert.deepEqual(registry.list().map((w) => w.id), [B]);
 	await registry.archiveSession(s3);
 	assert.deepEqual(env.global.archivedSessionIds, [s3]);
+});
+
+/** Pinned copy of @deepseek-ai/dsh-session-persistence-sqlite resources/sql/schema/v3.sql. */
+const SQLITE_SCHEMA = `
+CREATE TABLE segments (
+  segment_id INTEGER PRIMARY KEY,
+  segment_uuid TEXT NOT NULL UNIQUE,
+  parent_id INTEGER REFERENCES segments(segment_id),
+  base_seq INTEGER NOT NULL CHECK(base_seq >= 0),
+  CHECK((parent_id IS NULL AND base_seq = 0) OR (parent_id IS NOT NULL AND parent_id != segment_id))
+) STRICT;
+CREATE INDEX segments_by_parent ON segments(parent_id);
+CREATE TABLE segment_paths (
+  segment_id INTEGER NOT NULL REFERENCES segments(segment_id),
+  member_id INTEGER NOT NULL REFERENCES segments(segment_id),
+  end_seq INTEGER NOT NULL CHECK(end_seq >= 0),
+  PRIMARY KEY(segment_id, member_id)
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER segments_index_paths AFTER INSERT ON segments BEGIN
+  INSERT INTO segment_paths VALUES (NEW.segment_id, NEW.segment_id, 9007199254740991);
+  INSERT INTO segment_paths SELECT NEW.segment_id, NEW.parent_id, NEW.base_seq WHERE NEW.parent_id IS NOT NULL;
+  INSERT INTO segment_paths SELECT NEW.segment_id, member_id, end_seq
+    FROM segment_paths WHERE segment_id = NEW.parent_id AND member_id != NEW.parent_id;
+END;
+CREATE TRIGGER segments_no_reparent BEFORE UPDATE ON segments
+  BEGIN SELECT RAISE(ABORT, 'segment ancestry is immutable'); END;
+CREATE TRIGGER paths_no_update BEFORE UPDATE ON segment_paths
+  BEGIN SELECT RAISE(ABORT, 'segment ancestry is immutable'); END;
+CREATE TRIGGER paths_no_delete BEFORE DELETE ON segment_paths
+  BEGIN SELECT RAISE(ABORT, 'segment ancestry is immutable'); END;
+CREATE TABLE sessions (
+  session_key INTEGER PRIMARY KEY,
+  session_id TEXT NOT NULL UNIQUE,
+  header TEXT NOT NULL,
+  head_segment_id INTEGER NOT NULL UNIQUE REFERENCES segments(segment_id),
+  inherited_count INTEGER NOT NULL CHECK(inherited_count >= 0),
+  created_at INTEGER GENERATED ALWAYS AS
+    (CASE WHEN json_valid(header) AND json_type(header, '$.createdAt') = 'integer' THEN header ->> '$.createdAt' END) VIRTUAL,
+  cwd TEXT GENERATED ALWAYS AS
+    (CASE WHEN json_valid(header) AND json_type(header, '$.cwd') = 'text' THEN header ->> '$.cwd' END) VIRTUAL,
+  parent_session TEXT GENERATED ALWAYS AS
+    (CASE WHEN json_valid(header) AND json_type(header, '$.parentSession') = 'text' THEN header ->> '$.parentSession' END) VIRTUAL,
+  origin TEXT GENERATED ALWAYS AS
+    (CASE WHEN json_valid(header) AND json_type(header, '$.origin') = 'text' THEN header ->> '$.origin' END) VIRTUAL,
+  agent_preset TEXT GENERATED ALWAYS AS
+    (CASE WHEN json_valid(header) AND json_type(header, '$.agentPreset') = 'text' THEN header ->> '$.agentPreset' END) VIRTUAL,
+  last_opened_at INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE TABLE cold_segments (
+  segment_id INTEGER PRIMARY KEY REFERENCES segments(segment_id),
+  archive TEXT NOT NULL UNIQUE,
+  sha256 TEXT NOT NULL,
+  bytes INTEGER NOT NULL CHECK(bytes > 0)
+) STRICT;
+CREATE TABLE events (
+  event_no INTEGER PRIMARY KEY,
+  segment_id INTEGER NOT NULL REFERENCES segments(segment_id),
+  seq INTEGER NOT NULL CHECK(seq >= 0),
+  type TEXT NOT NULL,
+  time INTEGER NOT NULL,
+  surface_op TEXT,
+  source_seqs TEXT,
+  ignorable INTEGER CHECK(ignorable IS NULL OR ignorable = 1),
+  codec INTEGER NOT NULL CHECK(codec >= 0),
+  data ANY NOT NULL,
+  UNIQUE(segment_id, seq),
+  CHECK((codec = 0 AND typeof(data) = 'text') OR (codec > 0 AND typeof(data) = 'blob'))
+) STRICT;
+CREATE INDEX events_by_type ON events(segment_id, type, seq);
+CREATE TRIGGER events_no_delete BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
+CREATE VIEW segment_extents AS
+  SELECT s.segment_id, s.segment_uuid, s.parent_id, s.base_seq,
+    COALESCE((SELECT seq + 1 FROM events WHERE segment_id = s.segment_id ORDER BY seq DESC LIMIT 1) - s.base_seq, 0)
+      AS event_count
+  FROM segments s;
+CREATE VIEW session_heads AS
+  SELECT n.session_id, n.header, s.segment_id AS head_segment_id, s.segment_uuid AS head_segment_uuid,
+    n.inherited_count, s.base_seq, s.base_seq + s.event_count AS event_count
+  FROM sessions n LEFT JOIN segment_extents s ON s.segment_id = n.head_segment_id;
+CREATE VIEW session_segments AS
+  SELECT s.session_id, m.member_id AS segment_id, m.end_seq
+  FROM sessions s JOIN segment_paths m ON m.segment_id = s.head_segment_id;
+CREATE VIEW session_events AS
+  SELECT p.session_id, e.seq, e.type, e.time, e.surface_op, e.source_seqs, e.ignorable, e.codec, e.data,
+    e.segment_id, e.event_no
+  FROM session_segments p JOIN events e ON e.segment_id = p.segment_id AND e.seq < p.end_seq;
+CREATE VIEW session_summary AS
+  SELECT s.session_id, s.created_at, s.cwd, s.parent_session, s.origin, s.agent_preset, s.inherited_count,
+    COALESCE(t.seq + 1, g.base_seq) AS event_count, t.time AS last_event_time
+  FROM sessions s JOIN segments g ON g.segment_id = s.head_segment_id
+  LEFT JOIN events t ON t.segment_id = s.head_segment_id
+    AND t.seq = (SELECT max(seq) FROM events WHERE segment_id = s.head_segment_id);
+`;
+/** `application_id` of a Segment store, from the backend's src/schema.ts. */
+const SQLITE_APPLICATION_ID = 0x44535043;
+/** Schema version this plugin supports. */
+const SQLITE_SCHEMA_VERSION = 3;
+
+/** Create a Segment database with the pinned schema and the provider's identity stamps. */
+function createSqliteDatabase(root) {
+	mkdirSync(join(root, ".segments"), { recursive: true });
+	const database = join(root, ".segments", "sessions.sqlite");
+	const db = new DatabaseSync(database);
+	try {
+		db.exec(SQLITE_SCHEMA);
+		// The provider installs derived tables at open; the delete path must clean them too.
+		db.exec("CREATE TABLE derivations (name TEXT PRIMARY KEY, version INTEGER NOT NULL, cursor INTEGER) STRICT, WITHOUT ROWID;"
+			+ "CREATE TABLE llm_calls (segment_id INTEGER NOT NULL, seq INTEGER NOT NULL, provider TEXT, "
+			+ "PRIMARY KEY(segment_id, seq)) STRICT, WITHOUT ROWID;"
+			+ "INSERT INTO derivations (name, version, cursor) VALUES ('llm_calls', 1, NULL);");
+		db.exec(`PRAGMA application_id = ${SQLITE_APPLICATION_ID}; PRAGMA user_version = ${SQLITE_SCHEMA_VERSION}`);
+	} finally {
+		db.close();
+	}
+	return database;
+}
+
+/** Write one Session row plus its Segment and events; returns the Segment uuid. */
+function addSqliteSession(database, { id, header, parentUuid, inherited = 0, events = [] }) {
+	const db = new DatabaseSync(database);
+	try {
+		db.exec("PRAGMA foreign_keys = ON");
+		let parentId = null;
+		let base = 0;
+		if (parentUuid !== void 0) {
+			const parent = db.prepare("SELECT base_seq, event_count FROM segment_extents WHERE segment_uuid = ?").get(parentUuid);
+			parentId = db.prepare("SELECT segment_id FROM segments WHERE segment_uuid = ?").get(parentUuid).segment_id;
+			base = parent.base_seq + parent.event_count;
+		}
+		const uuid = randomUUID();
+		const segment = Number(db.prepare("INSERT INTO segments (segment_uuid, parent_id, base_seq) VALUES (?, ?, ?)")
+			.run(uuid, parentId, base).lastInsertRowid);
+		db.prepare("INSERT INTO sessions (session_id, header, head_segment_id, inherited_count, last_opened_at) VALUES (?, ?, ?, ?, 0)")
+			.run(id, JSON.stringify(header), segment, inherited);
+		let seq = base;
+		for (const type of events) {
+			db.prepare("INSERT INTO events (segment_id, seq, type, time, codec, data) VALUES (?, ?, ?, ?, 0, ?)")
+				.run(segment, seq, type, Date.now(), "{}");
+			seq += 1;
+		}
+		return uuid;
+	} finally {
+		db.close();
+	}
+}
+
+/** Read the Session headers still stored, in identity order. */
+function sqliteHeaders(database) {
+	const db = new DatabaseSync(database);
+	try {
+		return db.prepare("SELECT header FROM sessions ORDER BY session_id").all().map((row) => JSON.parse(row.header));
+	} finally {
+		db.close();
+	}
+}
+
+/** Read every Segment id, ordered. */
+function sqliteSegments(database) {
+	const db = new DatabaseSync(database);
+	try {
+		return db.prepare("SELECT segment_id FROM segments ORDER BY segment_id").all().map((row) => row.segment_id);
+	} finally {
+		db.close();
+	}
+}
+
+/** Count rows of one table (optionally for one Segment). */
+function sqliteCount(database, table, segment) {
+	const db = new DatabaseSync(database);
+	try {
+		return segment === void 0
+			? db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n
+			: db.prepare(`SELECT count(*) AS n FROM ${table} WHERE segment_id = ?`).get(segment).n;
+	} finally {
+		db.close();
+	}
+}
+
+/** Route record path for one Session (see the backend's src/persistence.ts). */
+function routePath(root, id) {
+	return join(root, ".segments", `${createHash("sha256").update(id).digest("hex")}.json`);
+}
+
+/**
+* Build a root context over a real SQLite Segment database: the persistence
+* fake answers only what the public contract promises (snapshot listing and
+* `stat`, no artifact location, and the private store probe the plugin uses).
+*/
+function buildSqliteRoot({ root, database, headers, workspaces = {}, archived = [] }) {
+	const ctx = new Context();
+	const table = new FakeTable(Object.fromEntries(Object.entries(workspaces).map(([id, record]) => [id, {
+		createdAt: "2026-01-01T00:00:00.000Z",
+		updatedAt: "2026-01-01T00:00:00.000Z",
+		...record
+	}])));
+	const global = {
+		initialized: true,
+		workspaceIds: Object.keys(workspaces),
+		archivedSessionIds: [...archived],
+		pinnedSessionIds: []
+	};
+	const domain = new FakeDomain({ workspaces: table }, global);
+	const persistence = {
+		sqlite: { path: database },
+		list: async () => sqliteHeaders(database).map((header) => ({ header })),
+		stat: async (id) => {
+			const found = sqliteHeaders(database).find((header) => header.id === id);
+			return found === void 0 ? void 0 : { header: found, revision: `rev:${id}` };
+		}
+	};
+	const cacheCalls = { deleted: [] };
+	const projCache = {
+		async whenIdle() {},
+		async delete(id) { cacheCalls.deleted.push(id); }
+	};
+	ctx.provide("storageDomain", {
+		open: async () => domain,
+		get: (name) => name === "workspace" ? domain : void 0
+	});
+	ctx.provide("sessionPersistence", persistence);
+	ctx.provide("sessionProjectionCache", projCache);
+	return { ctx, root, database, table, global, persistence, projCache, cacheCalls, headers };
+}
+
+/** Write the routing records the SQLite backend publishes after its first commit. */
+function publishRoutes(root, headers) {
+	for (const header of headers) {
+		writeFileSync(routePath(root, header.id), JSON.stringify({ id: header.id, database: join(root, ".segments", "sessions.sqlite") }));
+	}
+}
+
+test("deleteSession on SQLite removes the session row and routing record, keeping a shared fork prefix and other sessions", async () => {
+	const root = mkdtempSync(join(tmpdir(), "dsh-am-sqlite-"));
+	const project = join(root, "project");
+	mkdirSync(project, { recursive: true });
+	const database = createSqliteDatabase(root);
+	const parentHeader = header(s1, realpathSync(project));
+	const forkHeader = header(s2, realpathSync(project), { parentSession: s1 });
+	const otherHeader = header(s3, realpathSync(project));
+	const parentSegment = addSqliteSession(database, { id: s1, header: parentHeader, events: ["turn/start", "user/message", "turn/end"] });
+	addSqliteSession(database, { id: s2, header: forkHeader, parentUuid: parentSegment, inherited: 3, events: ["turn/start", "turn/end"] });
+	addSqliteSession(database, { id: s3, header: otherHeader, events: ["turn/start"] });
+	publishRoutes(root, [parentHeader, forkHeader, otherHeader]);
+	// One derived row for the shared Segment: it must survive while the fork uses it.
+	const db = new DatabaseSync(database);
+	db.prepare("INSERT INTO llm_calls (segment_id, seq, provider) VALUES (?, 1, 'p')")
+		.run(db.prepare("SELECT segment_id FROM segments WHERE segment_uuid = ?").get(parentSegment).segment_id);
+	db.close();
+	const env = buildSqliteRoot({
+		root,
+		database,
+		headers: [parentHeader, forkHeader, otherHeader],
+		workspaces: { [A]: { path: realpathSync(project), title: "proj", sessionIds: [s1, s2, s3] } },
+		archived: [s1]
+	});
+	const registry = await mountWorkspaceRegistry(env);
+	await registry.deleteSession(s1);
+	assert.deepEqual(sqliteHeaders(database).map((h) => h.id), [s2, s3], "only the target session row is gone");
+	assert.equal(existsSync(routePath(root, s1)), false, "target routing record removed");
+	assert.equal(existsSync(routePath(root, s2)), true, "fork routing record kept");
+	assert.equal(existsSync(routePath(root, s3)), true, "other routing record kept");
+	assert.equal(sqliteSegments(database).length, 3, "the shared prefix and both surviving heads stay");
+	assert.equal(sqliteCount(database, "events") > 0, true, "the fork still reads its inherited events");
+	assert.deepEqual(env.table.get(A).sessionIds, [s2, s3]);
+	assert.deepEqual(registry.get(A).sessionIds, [s2, s3]);
+	assert.deepEqual(env.global.archivedSessionIds, [], "archive marker cleared");
+	assert.deepEqual(env.cacheCalls.deleted, [s1]);
+});
+
+test("deleteSession on SQLite reclaims the shared prefix after its last referencing fork is deleted", async () => {
+	const root = mkdtempSync(join(tmpdir(), "dsh-am-sqlite-"));
+	const project = join(root, "project");
+	mkdirSync(project, { recursive: true });
+	const database = createSqliteDatabase(root);
+	const canonical = realpathSync(project);
+	const parentHeader = header(s1, canonical);
+	const forkHeader = header(s2, canonical, { parentSession: s1 });
+	const otherHeader = header(s3, canonical);
+	const parentSegment = addSqliteSession(database, { id: s1, header: parentHeader, events: ["turn/start", "user/message"] });
+	addSqliteSession(database, { id: s2, header: forkHeader, parentUuid: parentSegment, inherited: 2, events: ["turn/start"] });
+	addSqliteSession(database, { id: s3, header: otherHeader, events: ["turn/start"] });
+	publishRoutes(root, [parentHeader, forkHeader, otherHeader]);
+	const db = new DatabaseSync(database);
+	db.prepare("INSERT INTO llm_calls (segment_id, seq, provider) VALUES (?, 1, 'p')")
+		.run(db.prepare("SELECT segment_id FROM segments WHERE segment_uuid = ?").get(parentSegment).segment_id);
+	db.close();
+	const env = buildSqliteRoot({
+		root,
+		database,
+		headers: [parentHeader, forkHeader, otherHeader],
+		workspaces: { [A]: { path: canonical, title: "proj", sessionIds: [s1, s2] } }
+	});
+	const registry = await mountWorkspaceRegistry(env);
+	await registry.deleteSession(s2);
+	assert.deepEqual(sqliteHeaders(database).map((h) => h.id), [s1, s3], "deleting the fork keeps its parent");
+	assert.equal(sqliteSegments(database).length, 2, "only the fork's own head went; the shared prefix stays");
+	await registry.deleteSession(s1);
+	assert.deepEqual(sqliteHeaders(database).map((h) => h.id), [s3]);
+	assert.equal(sqliteSegments(database).length, 1, "the last reference released the shared prefix");
+	assert.equal(sqliteCount(database, "events"), 1, "only the surviving session's event remains");
+	assert.equal(sqliteCount(database, "llm_calls"), 0, "derived rows of reclaimed Segments are gone");
+	const check = new DatabaseSync(database);
+	try {
+		assert.deepEqual(check.prepare("PRAGMA foreign_key_check").all(), [], "no dangling references");
+	} finally {
+		check.close();
+	}
+});
+
+test("deleteSqliteSession is idempotent and refuses a missing database", async () => {
+	const root = mkdtempSync(join(tmpdir(), "dsh-am-sqlite-"));
+	const project = join(root, "project");
+	mkdirSync(project, { recursive: true });
+	const database = createSqliteDatabase(root);
+	const canonical = realpathSync(project);
+	const sessionHeader = header(s3, canonical);
+	addSqliteSession(database, { id: s3, header: sessionHeader, events: ["turn/start"] });
+	const env = buildSqliteRoot({ root, database, headers: [sessionHeader] });
+	const registry = await mountWorkspaceRegistry(env);
+	await registry.deleteSession(s3);
+	const second = await deleteSqliteSession(env.persistence, s3);
+	assert.deepEqual(second, { deleted: false, removedArchives: 0 }, "a repeated delete is a no-op");
+	const unknown = await deleteSqliteSession(env.persistence, sUnknown);
+	assert.equal(unknown.deleted, false);
+	await assert.rejects(
+		() => deleteSqliteSession({ sqlite: { path: join(root, "missing.sqlite") } }, s3),
+		/missing; restore it/
+	);
+});
+
+test("a schema-version mismatch fails the SQLite delete without touching rows or accounting", async () => {
+	const root = mkdtempSync(join(tmpdir(), "dsh-am-sqlite-"));
+	const project = join(root, "project");
+	mkdirSync(project, { recursive: true });
+	const database = createSqliteDatabase(root);
+	const canonical = realpathSync(project);
+	const sessionHeader = header(s1, canonical);
+	addSqliteSession(database, { id: s1, header: sessionHeader, events: ["turn/start"] });
+	publishRoutes(root, [sessionHeader]);
+	const env = buildSqliteRoot({
+		root,
+		database,
+		headers: [sessionHeader],
+		workspaces: { [A]: { path: canonical, title: "proj", sessionIds: [s1] } },
+		archived: [s1]
+	});
+	const registry = await mountWorkspaceRegistry(env);
+	const db = new DatabaseSync(database);
+	db.exec("PRAGMA user_version = 99");
+	db.close();
+	await assert.rejects(() => registry.deleteSession(s1), /not the schema this plugin supports/);
+	assert.deepEqual(sqliteHeaders(database).map((h) => h.id), [s1], "the Session row survives the refused delete");
+	assert.equal(existsSync(routePath(root, s1)), true, "the routing record survives the refused delete");
+	assert.deepEqual(env.table.get(A).sessionIds, [s1], "accounting is untouched");
+	assert.deepEqual(env.global.archivedSessionIds, [s1], "the archive marker is untouched");
 });

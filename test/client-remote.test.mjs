@@ -20,22 +20,22 @@ const statics = {};
 // The modules these three bundles actually require: cordis (for the gateway
 // and typert client halves), react (for the archive-manager surfaces), and the
 // primitives stand-in below. dsh-client-store is deliberately absent — the
-// 0.2.0 deletion UI does not touch it.
+// deletion UI does not touch it.
 for (const spec of ["react", "react/jsx-runtime", "@deepseek-ai/cordis"]) {
 	statics[spec] = await import(pathToFileURL(requireFallback.resolve(spec)).href);
 }
 try {
 	statics.zod = await import(pathToFileURL(requireFallback.resolve("zod")).href);
 } catch {
-	// DSH 0.2.0 browser bundles carried their own zod; only 0.2.1 needs the seam.
+	// The browser bundles resolve zod from the shell only when they need it.
 }
 statics["@deepseek-ai/dsh-client-ui-primitives"] = { MenuItemButton: () => null, Button: () => null, Modal: () => null };
 
 globalThis.window = globalThis;
 globalThis.document = { querySelector: () => null, createElement: () => ({ dataset: {}, set textContent(v) {} }), head: { appendChild: () => {} }, baseURI: "http://127.0.0.1:3080/" };
-// The 0.2.0 gateway client builds its Remote-stream mux socket eagerly at
-// `apply`. Pin the transport base and install an inert socket so the test never
-// opens a real connection to the running harness.
+// The gateway client builds its Remote-stream mux socket eagerly at `apply`.
+// Pin the transport base and install an inert socket so the test never opens a
+// real connection to the running harness.
 globalThis.__DSH_TRANSPORT__ = { streamBaseUrl: "http://127.0.0.1:3080/" };
 globalThis.WebSocket = class InertWebSocket {
 	constructor() { this.readyState = 0; }
@@ -48,9 +48,9 @@ const factories = new Map();
 window.__ModuleLoader__ = { load: (h) => { factories.set(h.id, h.factory); } };
 
 async function loadBundle(pkg) {
-	// DSH 0.2.1 splits the client entry into node/browser conditions; the test
-	// mounts the browser face, so load `client.browser.js` when present and fall
-	// back to the 0.2.0 `lib/client.js` layout otherwise.
+	// The client entry is split into node/browser conditions; the test mounts
+	// the browser face, so load `client.browser.js` when present and fall back
+	// to a plain `lib/client.js` entry otherwise.
 	const pkgJson = requireFallback.resolve(`${pkg}/package.json`);
 	const dir = pkgJson.slice(0, -"/package.json".length);
 	const browser = join(dir, "lib/client.browser.js");
@@ -80,16 +80,21 @@ const contribution = bundle.__test.ARCHIVE_MANAGER_REMOTE;
 const calls = [];
 const root = new Context();
 root.provide("connection", {
+	// The 0.3 ConnectionHandle: an answering carrier exposes the generation
+	// snapshot and a start loop. `rpc.open` is present so the gateway does not
+	// start its stream mux, and `interactions: "none"` keeps the connection loop
+	// unstarted — this test only needs $mount dispatch over `rpc.call`.
+	interactions: "none",
+	isLoopback: true,
+	generation: { getSnapshot: () => undefined },
 	rpc: {
 		async call(channel, endpoint, payload, signal) {
 			calls.push({ channel, endpoint, payload, signal });
 			return { ok: true, value: { deleted: true } };
-		}
+		},
+		open: () => undefined
 	},
-	// The 0.2.0 connection surface: the api-gateway client registers a
-	// generation source (unregister-capable) and starts the connection loop
-	// (returns a stop handle) at construction.
-	registerGenerationSource: () => () => {},
+	openWebSocket: () => { throw new Error("smoke test: no stream socket is expected"); },
 	start: () => ({ stop: () => {} })
 });
 typertClient.apply(root);
@@ -118,7 +123,7 @@ test("$mount registers the namespace; ctx.get resolves it and dispatches through
 	}
 });
 
-test("the contribution declares no archived-session endpoint (DSH 0.1.7 ships those)", () => {
+test("the contribution declares no archived-session endpoint (the shipped registry owns them)", () => {
 	assert.deepEqual(contribution.descriptors.map((d) => d.method), ["deleteSession"]);
 });
 
