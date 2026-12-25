@@ -184,9 +184,9 @@ window.__ModuleLoader__.load({
 		/** One Remote call through the namespace this plugin mounted. */
 		async function callDelete(ctx, sessionId) {
 			// `ctx.get` rather than a property chain: this fiber performs the
-			// `$mount` itself, so declaring `remote.workspaceRegistry` in inject
+			// `$mount` itself, so declaring `remote:workspaceRegistry` in inject
 			// would make the fiber wait for what it is about to install.
-			const registry = ctx.get("remote.workspaceRegistry");
+			const registry = ctx.get("remote:workspaceRegistry");
 			if (registry === void 0) throw new Error("archive-manager: the workspaceRegistry Remote namespace is not mounted");
 			const result = await registry.deleteSession(sessionId);
 			if (result.ok !== true) throw result.error;

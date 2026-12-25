@@ -94,7 +94,8 @@ function buildRoot({ headers = [], workspaces = {}, archived = [], live = [] } =
 		...record
 	}])));
 	const global = { initialized: true, workspaceIds: Object.keys(workspacesCanonical), archivedSessionIds: [...archived], pinnedSessionIds: [] };
-	const domain = new FakeDomain({ workspaces: table }, global);
+	const environments = new FakeTable();
+	const domain = new FakeDomain({ workspaces: table, environments }, global);
 	const persistence = {
 		headers: [...canonicalHeaders],
 		// The current DSH persistence contract answers listing SNAPSHOT records
@@ -140,7 +141,7 @@ function buildRoot({ headers = [], workspaces = {}, archived = [], live = [] } =
 	ctx.provide("sessionProjectionCache", projCache);
 	ctx.provide("sessions", sessions);
 	ctx.provide("spillStore", { root: join(root, "spill") });
-	return { ctx, root, table, domain, global, persistence, projCache, cacheCalls, sessions, located };
+	return { ctx, root, table, environments, domain, global, persistence, projCache, cacheCalls, sessions, located };
 }
 
 async function mountWorkspaceRegistry(env) {
@@ -599,7 +600,8 @@ function buildSqliteRoot({ root, database, headers, workspaces = {}, archived = 
 		archivedSessionIds: [...archived],
 		pinnedSessionIds: []
 	};
-	const domain = new FakeDomain({ workspaces: table }, global);
+	const environments = new FakeTable();
+	const domain = new FakeDomain({ workspaces: table, environments }, global);
 	const persistence = {
 		sqlite: { path: database },
 		list: async () => sqliteHeaders(database).map((header) => ({ header })),
@@ -619,7 +621,7 @@ function buildSqliteRoot({ root, database, headers, workspaces = {}, archived = 
 	});
 	ctx.provide("sessionPersistence", persistence);
 	ctx.provide("sessionProjectionCache", projCache);
-	return { ctx, root, database, table, global, persistence, projCache, cacheCalls, headers };
+	return { ctx, root, database, table, environments, global, persistence, projCache, cacheCalls, headers };
 }
 
 /** Write the routing records the SQLite backend publishes after its first commit. */

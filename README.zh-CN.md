@@ -46,7 +46,7 @@ npx @deepseek-ai/dsh web
 
 通过 DSH CLI 安装单个 npm 包，它会应用包内根 `cordis.patch.yml`（禁用官方 `workspace`、`session-projection-cache` 两行；插入 `workspace-archive-manager`、`session-projection-cache-archive-manager`、`ui-workspace-archive-manager`）。官方 `ui-workspace` 行保持启用。
 
-插件在 `engines.dsh` 中声明 `^0.3.0-alpha.1`，兼容性只由它决定：运行时不满足时 harness 会拒绝加载该 bundle，因此为某条线构建的版本不会被装进另一条线。它的 `@deepseek-ai/dsh*` 对等依赖仍标明构建与测试所依据的发布线。
+插件在 `engines.dsh` 中声明 `^0.4.0-alpha.1`，兼容性只由它决定：运行时不满足时 harness 会拒绝加载该 bundle，因此为某条线构建的版本不会被装进另一条线。它的 `@deepseek-ai/dsh*` 对等依赖仍标明构建与测试所依据的发布线。
 
 ## 概述
 
@@ -118,7 +118,7 @@ npx @deepseek-ai/dsh web
 
 ### 私有成员适配层
 
-所有对官方服务的私有访问都集中在 `dsh-archive-manager-workspace/lib/adapters.js`；每个适配函数都标注了成员名、DSH 0.3.0-alpha.1 中的源码位置，以及先核对过的公开替代方案：
+所有对官方服务的私有访问都集中在 `dsh-archive-manager-workspace/lib/adapters.js`；每个适配函数都标注了成员名、DSH 0.4.0-alpha.1 中的源码位置，以及先核对过的公开替代方案：
 
 | 适配函数 | 私有成员 | 为何没有公开路径 |
 |---|---|---|
@@ -132,7 +132,7 @@ npx @deepseek-ai/dsh web
 
 ### SQLite 支持与 schema 风险
 
-DSH 0.3 可以用 SQLite Segment 存储取代 JSONL 持久化。该后端没有公开删除：`SessionPersistence` 只有 `create`/`open`/`flush`/`stat`/`list`，且 Segment 行由 append-only 触发器守护。经用户批准的内部连接，`dsh-archive-manager-workspace/lib/sqlite.js` 在数据库文件上以单个 `BEGIN IMMEDIATE` 事务删除一个会话：
+DSH 0.3 及更高版本可以用 SQLite Segment 存储取代 JSONL 持久化。该后端没有公开删除：`SessionPersistence` 只有 `create`/`open`/`flush`/`stat`/`list`，且 Segment 行由 append-only 触发器守护。经用户批准的内部连接，`dsh-archive-manager-workspace/lib/sqlite.js` 在数据库文件上以单个 `BEGIN IMMEDIATE` 事务删除一个会话：
 
 - 沿用后端 5 秒 busy timeout，不取独占锁，运行中的 Host 仍可在 WAL 下写其它会话；
 - 先删 `sessions` 行，再删所有引用“已无存活会话可达的 Segment”的行（`events`、`segment_paths`、`cold_segments`、派生表），最后删这些 Segment——fork 子会话共享的前缀会保留到最后一个引用它的会话被删除，同一趟也会回收此前级联留下的孤儿 Segment；
@@ -150,7 +150,7 @@ DSH 0.3 可以用 SQLite Segment 存储取代 JSONL 持久化。该后端没有�
 - `shell.overlay`——frame 级 `Modal` 确认框，因此对话框的生命周期长于打开它的菜单行；
 - `ARCHIVE_MANAGER_REMOTE`——`workspaceRegistry/deleteSession` 描述符，strict codec 遵循生成的 `{ mode: 'strict', typeSymbol, create() }` 契约，并用无依赖 shim 实现（bundle 内不引入第二份 zod）。
 
-`apply` fiber 为 async：先 `$mount` Remote contribution 再注册 slots，随后用 `ctx.get("remote.workspaceRegistry")` 显式读取（若把 `remote.workspaceRegistry` 声明进 inject，会与同一 fiber 自身的 `$mount` 死锁）。
+`apply` fiber 为 async：先 `$mount` Remote contribution 再注册 slots，随后用 `ctx.get("remote:workspaceRegistry")` 显式读取（若把 `remote:workspaceRegistry` 声明进 inject，会与同一 fiber 自身的 `$mount` 死锁）。
 
 ## 项目结构
 
