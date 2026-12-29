@@ -9,10 +9,10 @@ importers:
   .:
     dependencies:
       '@deepseek-ai/dsh-client-locale':
-        specifier: ~0.4.0-rc.2
+        specifier: ~0.4.0-rc.2 || ~0.4.1-alpha.1
         version: 0.4.0-rc.2(@deepseek-ai/cordis@4.3.0)
       '@deepseek-ai/dsh-client-ui-renderer':
-        specifier: ~0.4.0-rc.2
+        specifier: ~0.4.0-rc.2 || ~0.4.1-alpha.1
         version: 0.4.0-rc.2(@deepseek-ai/cordis@4.3.0)
     devDependencies:
       '@deepseek-ai/cordis':
