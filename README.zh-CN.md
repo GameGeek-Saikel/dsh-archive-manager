@@ -26,7 +26,7 @@
 npx @deepseek-ai/dsh plugin --profile web add @gamegeek-saikel/dsh-archive-manager
 ```
 
-上面装的是 npm 的 `latest` 标签。本插件与 DSH 使用同样的三条 npm 通道（`latest`、`next`、`alpha`），而每个构建只能在它对应的那条 DSH 发布线上运行，因此请按你的运行时选择通道：
+上面装的是 npm 的 `latest` 标签。本插件与 DSH 使用同样的三条 npm 通道（`latest`、`next`、`alpha`）。本发布线同时支持 DSH 0.4.0-rc.2 与 0.4.1-alpha.1，因此任一通道都能装入这两条运行时；请按发布节奏选择通道：
 
 | npm dist-tag | 对应 | 安装命令 |
 | --- | --- | --- |
@@ -46,11 +46,11 @@ npx @deepseek-ai/dsh web
 
 通过 DSH CLI 安装单个 npm 包，它会应用包内根 `cordis.patch.yml`（禁用官方 `workspace`、`session-projection-cache` 两行；插入 `workspace-archive-manager`、`session-projection-cache-archive-manager`、`ui-workspace-archive-manager`）。官方 `ui-workspace` 行保持启用。
 
-插件在 `engines.dsh` 中声明 `^0.4.0-rc.2`，兼容性只由它决定：运行时不满足时 harness 会拒绝加载该 bundle，因此为某条线构建的版本不会被装进另一条线。它的 `@deepseek-ai/dsh*` 对等依赖仍标明构建与测试所依据的发布线。
+插件在 `engines.dsh` 中声明 `^0.4.0-rc.2 || ^0.4.1-alpha.1`，兼容性只由它决定：运行时不满足时 harness 会拒绝加载该 bundle。它的 `@deepseek-ai/dsh*` 对等依赖标明同样的两条发布线。
 
 ## 概述
 
-DSH 0.4.0-rc.2 的 `WorkspaceRegistry` 已为支持删除的后端提供永久删除，但官方 Web UI 仍没有删除入口，且官方删除不会清理投影缓存与会话级 spill 数据。live 会话必须先 flush 再 detach（否则浏览器会留着一个指向已消失会话的输入区），投影缓存又会在 dispose 时写最后一次 checkpoint，删得太早就会把缓存行写回来。
+DSH 0.4.x 的 `WorkspaceRegistry` 已为支持删除的后端提供永久删除，但官方 Web UI 仍没有删除入口，且官方删除不会清理投影缓存与会话级 spill 数据。live 会话必须先 flush 再 detach（否则浏览器会留着一个指向已消失会话的输入区），投影缓存又会在 dispose 时写最后一次 checkpoint，删得太早就会把缓存行写回来。
 
 **Archive Manager** 用一层小而严谨的实现解决：
 
@@ -118,7 +118,7 @@ DSH 0.4.0-rc.2 的 `WorkspaceRegistry` 已为支持删除的后端提供永久�
 
 ### 私有成员适配层
 
-所有对官方服务的私有访问都集中在 `dsh-archive-manager-workspace/lib/adapters.js`；每个适配函数都标注了成员名、DSH 0.4.0-rc.2 中的源码位置，以及先核对过的公开替代方案。JSONL 的官方删除路径只使用公开 API，这些适配函数仅服务于 SQLite 回退路径：
+所有对官方服务的私有访问都集中在 `dsh-archive-manager-workspace/lib/adapters.js`；每个适配函数都标注了成员名、DSH 0.4.0-rc.2 与 0.4.1-alpha.1 中的源码位置，以及先核对过的公开替代方案。JSONL 的官方删除路径只使用公开 API，这些适配函数仅服务于 SQLite 回退路径：
 
 | 适配函数 | 私有成员 | 为何没有公开路径 |
 |---|---|---|

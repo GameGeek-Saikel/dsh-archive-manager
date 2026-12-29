@@ -26,7 +26,7 @@ The plugin ships as a **single npm package** (`@gamegeek-saikel/dsh-archive-mana
 npx @deepseek-ai/dsh plugin --profile web add @gamegeek-saikel/dsh-archive-manager
 ```
 
-That installs the npm `latest` tag. The plugin publishes on the same three npm channels (`latest`, `next`, `alpha`) DSH itself uses, and a build only runs on the DSH line it was built for, so install the channel that matches your runtime:
+That installs the npm `latest` tag. The plugin publishes on the same three npm channels (`latest`, `next`, `alpha`) DSH itself uses. This release line supports both DSH 0.4.0-rc.2 and 0.4.1-alpha.1, so any channel installs on either runtime; pick the channel by release cadence:
 
 | npm dist-tag | Tracks | Install command |
 | --- | --- | --- |
@@ -46,11 +46,11 @@ npx @deepseek-ai/dsh web
 
 This installs the single npm package through the DSH CLI, which applies the package's root `cordis.patch.yml` (disables the stock `workspace` and `session-projection-cache` rows; inserts `workspace-archive-manager`, `session-projection-cache-archive-manager`, and `ui-workspace-archive-manager`). The stock `ui-workspace` row is left enabled.
 
-The plugin declares and is verified against DSH `^0.4.0-rc.2` in `engines.dsh`, which alone decides compatibility: the harness refuses the bundle when the running runtime falls outside that range, so a version built for one line is never loaded into another. Its `@deepseek-ai/dsh*` peer ranges still name the release line it is built and tested against.
+The plugin declares and is verified against DSH `^0.4.0-rc.2 || ^0.4.1-alpha.1` in `engines.dsh`, which alone decides compatibility: the harness refuses the bundle when the running runtime falls outside that range. Its `@deepseek-ai/dsh*` peer ranges name the same two lines.
 
 ## Overview
 
-DSH 0.4.0-rc.2 ships permanent deletion in `WorkspaceRegistry` for backends that support it, but its Web UI still offers no delete action and the shipped deletion leaves the projection cache and session-scoped spill data behind. A live session must be flushed and detached first (or the browser keeps a composer bound to a session that no longer exists), and the projection cache writes one final checkpoint on disposal, which would resurrect a row deleted too early.
+DSH 0.4.x ships permanent deletion in `WorkspaceRegistry` for backends that support it, but its Web UI still offers no delete action and the shipped deletion leaves the projection cache and session-scoped spill data behind. A live session must be flushed and detached first (or the browser keeps a composer bound to a session that no longer exists), and the projection cache writes one final checkpoint on disposal, which would resurrect a row deleted too early.
 
 **Archive Manager** solves this with one small, disciplined layer:
 
@@ -118,7 +118,7 @@ The method is exported as a Typert Remote endpoint through the service's `typert
 
 ### Private-member adapters
 
-All private access to shipped services lives in `dsh-archive-manager-workspace/lib/adapters.js`; each adapter names the member, the DSH 0.4.0-rc.2 source location, and the public alternative that was checked first. The shipped JSONL deletion path uses only public API; these adapters serve the SQLite fallback:
+All private access to shipped services lives in `dsh-archive-manager-workspace/lib/adapters.js`; each adapter names the member, the DSH 0.4.0-rc.2 and 0.4.1-alpha.1 source locations, and the public alternative that was checked first. The shipped JSONL deletion path uses only public API; these adapters serve the SQLite fallback:
 
 | Adapter | Private member | Why no public path exists |
 |---|---|---|
