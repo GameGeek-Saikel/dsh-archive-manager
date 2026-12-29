@@ -256,7 +256,7 @@ test("the confirmation dialog renders nothing with no request and the full copy 
 test("callDelete unwraps the Remote result and folds a failure into a throw", async () => {
 	const calls = [];
 	const ctx = {
-		get: (key) => key === "remote.workspaceRegistry"
+		get: (key) => key === "remote:workspaceRegistry"
 			? { deleteSession: async (sessionId) => { calls.push(sessionId); return { ok: true, value: { deleted: true } }; } }
 			: void 0
 	};

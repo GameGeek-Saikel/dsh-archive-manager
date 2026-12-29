@@ -1,5 +1,5 @@
 minimumReleaseAgeExclude:
   - '@deepseek-ai/dsh-*'
-  - '@deepseek-ai/cordis@4.2.0'
-  - '@deepseek-ai/cosmokit@1.10.0-alpha.4'
-  - '@deepseek-ai/schemastery@3.20.0'
+  - '@deepseek-ai/cordis@4.3.1-alpha.1'
+  - '@deepseek-ai/cosmokit@1.11.1-alpha.1'
+  - '@deepseek-ai/schemastery@3.21.1-alpha.1'

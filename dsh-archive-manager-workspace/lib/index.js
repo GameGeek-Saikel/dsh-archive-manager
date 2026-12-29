@@ -22,7 +22,15 @@ import { deleteSqliteSession } from "./sqlite.js";
  * name `workspaceRegistry`, one domain open, every accounting invariant
  * inherited unchanged) and adds ONE durable operation:
  *
- * - `deleteSession(sessionId)`: PERMANENT deletion, no trace left on disk:
+ * - `deleteSession(sessionId)`: PERMANENT deletion, no trace left on disk.
+ *   When the persistence backend reports `capabilities().delete` (JSONL),
+ *   this class flushes and detaches the deletion set's live Sessions and then
+ *   delegates the durable removal to the shipped `WorkspaceRegistry.deleteSession`.
+ *   DSH owns session-stop dispatch, write reservations, descendant collection,
+ *   workspace accounting, and the `workspace/session-deleted` announcement; this
+ *   class adds the projection-cache row deletion, spill cleanup, and the cold
+ *   Session removal relay. The steps below are the SQLite fallback path, used
+ *   when DSH refuses deletion for that backend:
  *   1. accept the id as known (live, stored, or still named by accounting);
  *   2. if live: flush buffered events to disk, then detach the session from
  *      the sessions store (`session/disposed` is emitted, so the browser
@@ -104,8 +112,8 @@ var ArchiveWorkspaceRegistry = class extends WorkspaceRegistry {
 		"sessionPersistence",
 		"sessionProjectionCache"
 	];
-	constructor(ctx) {
-		super(ctx);
+	constructor(ctx, config) {
+		super(ctx, config);
 		this.typertRemote = bindTypertRemote(this, this.name);
 		markRemoteMethod(this, "deleteSession");
 	}
@@ -118,7 +126,120 @@ var ArchiveWorkspaceRegistry = class extends WorkspaceRegistry {
 	* session, or accounting trace names it.
 	*/
 	async deleteSession(sessionId) {
-		return enqueueRegistryOperation(this, () => this.deleteSessionCore(sessionId));
+		// DSH 0.4.1-alpha.1 ships permanent deletion in WorkspaceRegistry. Use it
+		// whenever the persistence backend supports deletion (JSONL), so stop
+		// notifications, write reservations, descendant collection, and the
+		// `workspace/session-deleted` announcement stay owned by DSH. The
+		// archive manager only adds the cleanups DSH does not perform: the
+		// projection-cache row, session-scoped spill data, and the browser
+		// removal frame for cold sessions.
+		const persistence = this.ctx.get("sessionPersistence");
+		if (persistence?.capabilities?.().delete === true) return this.deleteWithShippedRegistry(sessionId);
+		return this.deleteWithLegacyPath(sessionId);
+	}
+	/**
+	* Delete through the shipped registry, then clean up plugin-owned state.
+	* Live Sessions in the deletion set are flushed and detached first: their
+	* write handles would otherwise block the shipped delete's write
+	* reservations. The temporary disposal listener filters the removal relay
+	* so a live disposal and its relay appear exactly once.
+	* @param sessionId - the root Session to delete.
+	* @returns `{ deleted: true }` after cleanup.
+	*/
+	async deleteWithShippedRegistry(sessionId) {
+		const disposed = new Set();
+		const off = this.ctx.on("session/disposed", (session) => {
+			disposed.add(session.id);
+		});
+		let deletedIds;
+		try {
+			const ids = await this.collectDeletionIds(sessionId);
+			const sessions = this.ctx.get("sessions");
+			for (const id of ids) {
+				const live = sessions?.get(id);
+				if (live !== void 0) await detachLiveSession(this.ctx, live);
+			}
+			deletedIds = await super.deleteSession(sessionId);
+		} finally {
+			off();
+		}
+		await this.afterDelete(deletedIds, disposed);
+		return { deleted: true };
+	}
+	/**
+	* Delete through the plugin's own SQLite path, which DSH's shipped
+	* registry refuses because that backend reports `capabilities().delete`
+	* false. Stop notifications are dispatched first so live work is stopped
+	* before the plugin force-detaches and removes stored sessions.
+	* @param sessionId - the root Session to delete.
+	* @returns `{ deleted: true }` after cleanup.
+	*/
+	async deleteWithLegacyPath(sessionId) {
+		return enqueueRegistryOperation(this, async () => {
+			try {
+				const ids = await this.collectDeletionIds(sessionId);
+				await this.ctx.parallel("workspace/session-stop", { sessionIds: ids });
+			} catch (error) {
+				this.ctx.logger.warn(`archive-manager: stopping the deletion set for session "${sessionId}" failed: ${String(error)}`);
+			}
+			return this.deleteSessionCore(sessionId);
+		});
+	}
+	/**
+	* Collect the root and its subagent and side-conversation descendants,
+	* matching the shipped registry's deletion set.
+	* @param rootId - the root Session id.
+	* @returns the deletion set, root first.
+	*/
+	async collectDeletionIds(rootId) {
+		const headers = new Map();
+		const sessions = this.ctx.get("sessions");
+		for (const session of sessions?.list() ?? []) headers.set(session.header.id, session.header);
+		const persistence = this.ctx.get("sessionPersistence");
+		if (persistence !== void 0) for (const record of await persistence.list()) {
+			const header = record?.header ?? record;
+			if (header?.id !== void 0) headers.set(header.id, header);
+		}
+		const children = new Map();
+		for (const header of headers.values()) {
+			if (header.parentSession === void 0) continue;
+			if (header.origin !== "subagent" && header.origin !== "side") continue;
+			const siblings = children.get(header.parentSession);
+			if (siblings === void 0) children.set(header.parentSession, [header.id]);
+			else if (!siblings.includes(header.id)) siblings.push(header.id);
+		}
+		const collected = [rootId];
+		const seen = new Set(collected);
+		for (let index = 0; index < collected.length; index += 1) {
+			for (const child of children.get(collected[index]) ?? []) {
+				if (seen.has(child)) continue;
+				seen.add(child);
+				collected.push(child);
+			}
+		}
+		return collected;
+	}
+	/**
+	* Clean up state the shipped deletion does not own and relay removal for
+	* the deleted Sessions that had no live disposal.
+	* @param ids - the ids the shipped registry deleted, root first.
+	* @param disposed - ids whose live disposal already relayed their removal.
+	* @returns resolution after cache and spill cleanup.
+	*/
+	async afterDelete(ids, disposed) {
+		const projCache = this.ctx.get("sessionProjectionCache");
+		await projCache?.whenIdle?.();
+		for (const id of ids) {
+			if (projCache !== void 0 && typeof projCache.delete === "function") {
+				try {
+					await projCache.delete(id);
+				} catch (error) {
+					this.ctx.logger.warn(`archive-manager: deleting the projection-cache row for session "${id}" failed: ${String(error)}`);
+				}
+			}
+			await this.cleanSpill(id);
+			if (!disposed.has(id)) this.ctx.emit("api-session/removed", id);
+		}
 	}
 	/** The serialized core deletion body (also used by the cascade path, which
 	* already holds the operation chain: it must never re-enqueue). */
@@ -247,7 +368,7 @@ var ArchiveWorkspaceRegistry = class extends WorkspaceRegistry {
 			const descendants = [];
 			const sessions = this.ctx.get("sessions");
 			if (sessions !== void 0) for (const session of sessions.list()) {
-				if (session.header.parentSession === sessionId && session.header.origin === "subagent") descendants.push(session.id);
+				if (session.header.parentSession === sessionId && (session.header.origin === "subagent" || session.header.origin === "side")) descendants.push(session.id);
 			}
 			// `sessionPersistence.list()` answers snapshot records
 			// (`{ header, ... }`); normalize so a cascade never silently misses
@@ -255,7 +376,7 @@ var ArchiveWorkspaceRegistry = class extends WorkspaceRegistry {
 			const persistence = this.ctx.get("sessionPersistence");
 			if (persistence !== void 0) for (const record of await persistence.list()) {
 				const header = record?.header ?? record;
-				if (header?.parentSession === sessionId && header.origin === "subagent" && !descendants.includes(header.id)) descendants.push(header.id);
+				if (header?.parentSession === sessionId && (header.origin === "subagent" || header.origin === "side") && !descendants.includes(header.id)) descendants.push(header.id);
 			}
 			for (const childId of descendants) {
 				try {

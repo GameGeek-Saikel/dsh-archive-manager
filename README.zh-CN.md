@@ -46,15 +46,15 @@ npx @deepseek-ai/dsh web
 
 通过 DSH CLI 安装单个 npm 包，它会应用包内根 `cordis.patch.yml`（禁用官方 `workspace`、`session-projection-cache` 两行；插入 `workspace-archive-manager`、`session-projection-cache-archive-manager`、`ui-workspace-archive-manager`）。官方 `ui-workspace` 行保持启用。
 
-插件在 `engines.dsh` 中声明 `~0.3.0-rc.1`，兼容性只由它决定：运行时不满足时 harness 会拒绝加载该 bundle，因此为某条线构建的版本不会被装进另一条线。它的 `@deepseek-ai/dsh*` 对等依赖仍标明构建与测试所依据的发布线。
+插件在 `engines.dsh` 中声明 `^0.4.1-alpha.1`，兼容性只由它决定：运行时不满足时 harness 会拒绝加载该 bundle，因此为某条线构建的版本不会被装进另一条线。它的 `@deepseek-ai/dsh*` 对等依赖仍标明构建与测试所依据的发布线。
 
 ## 概述
 
-在 DSH 中删除一个会话会牵涉多个相互独立的存储，顺序稍有差池就会留下残留或复活数据——而官方 UI 有意不做删除入口：live 会话必须先 flush 再 detach（否则浏览器会留着一个指向已消失会话的输入区），投影缓存又会在 dispose 时写最后一次 checkpoint，删得太早就会把缓存行写回来。
+DSH 0.4.1-alpha.1 的 `WorkspaceRegistry` 已为支持删除的后端提供永久删除，但官方 Web UI 仍没有删除入口，且官方删除不会清理投影缓存与会话级 spill 数据。live 会话必须先 flush 再 detach（否则浏览器会留着一个指向已消失会话的输入区），投影缓存又会在 dispose 时写最后一次 checkpoint，删得太早就会把缓存行写回来。
 
 **Archive Manager** 用一层小而严谨的实现解决：
 
-- **一条串行化删除流程**——`deleteSession` 在注册表操作队列内按严格顺序执行：flush → detach（`session/disposed`）→ 等待投影缓存 dispose 写回落盘（`whenIdle`）→ 删除已持久化数据（JSONL 转录目录，或 SQLite 行与路由记录）→ 清除归档与置顶标记 → 移除 workspace 记账 → 删除缓存行 → best-effort 子代理级联与 spill 清理。每个失败步骤都幂等、可重跑，重试即可自愈半删除状态；重试一个已彻底删除的 id 会按官方 `WorkspaceUnknownSessionError` 契约返回未知会话，浏览器已按该契约展示错误。
+- **一条串行化删除流程**——`deleteSession` 在注册表操作队列内执行。JSONL 后端上先 flush 并 detach 删除集合中的 live 会话，再把持久删除交给 DSH 的 `WorkspaceRegistry.deleteSession`（会话停止通知、写预留、子代理与侧边会话级联、`workspace/session-deleted` 公告），然后等待投影缓存 dispose 写回落盘（`whenIdle`）、删除缓存行与 spill 数据，并为冷会话补发移除帧。SQLite 后端上 DSH 拒绝删除，插件走自己的回退路径：删除行与路由记录、清除归档与置顶标记、移除 workspace 记账、删除缓存行并级联后代。每个失败步骤都幂等、可重跑，重试即可自愈半删除状态；重试一个已彻底删除的 id 会按官方 `WorkspaceUnknownSessionError` 契约返回未知会话，浏览器已按该契约展示错误。
 - **不重复官方 UI**——归档会话、其筛选、样式与取消归档完全由官方 `ui-workspace` 表面负责；本插件只补上 DSH 尚未提供的那一个动作。
 
 ## 关键性质
@@ -118,7 +118,7 @@ npx @deepseek-ai/dsh web
 
 ### 私有成员适配层
 
-所有对官方服务的私有访问都集中在 `dsh-archive-manager-workspace/lib/adapters.js`；每个适配函数都标注了成员名、DSH 0.3 中的源码位置，以及先核对过的公开替代方案：
+所有对官方服务的私有访问都集中在 `dsh-archive-manager-workspace/lib/adapters.js`；每个适配函数都标注了成员名、DSH 0.4.1-alpha.1 中的源码位置，以及先核对过的公开替代方案。JSONL 的官方删除路径只使用公开 API，这些适配函数仅服务于 SQLite 回退路径：
 
 | 适配函数 | 私有成员 | 为何没有公开路径 |
 |---|---|---|
@@ -132,7 +132,7 @@ npx @deepseek-ai/dsh web
 
 ### SQLite 支持与 schema 风险
 
-DSH 0.3 可以用 SQLite Segment 存储取代 JSONL 持久化。该后端没有公开删除：`SessionPersistence` 只有 `create`/`open`/`flush`/`stat`/`list`，且 Segment 行由 append-only 触发器守护。经用户批准的内部连接，`dsh-archive-manager-workspace/lib/sqlite.js` 在数据库文件上以单个 `BEGIN IMMEDIATE` 事务删除一个会话：
+DSH 0.3 及更高版本可以用 SQLite Segment 存储取代 JSONL 持久化。该后端没有公开删除：`SessionPersistence` 只有 `create`/`open`/`flush`/`stat`/`list`，且 Segment 行由 append-only 触发器守护。经用户批准的内部连接，`dsh-archive-manager-workspace/lib/sqlite.js` 在数据库文件上以单个 `BEGIN IMMEDIATE` 事务删除一个会话：
 
 - 沿用后端 5 秒 busy timeout，不取独占锁，运行中的 Host 仍可在 WAL 下写其它会话；
 - 先删 `sessions` 行，再删所有引用“已无存活会话可达的 Segment”的行（`events`、`segment_paths`、`cold_segments`、派生表），最后删这些 Segment——fork 子会话共享的前缀会保留到最后一个引用它的会话被删除，同一趟也会回收此前级联留下的孤儿 Segment；
@@ -150,7 +150,7 @@ DSH 0.3 可以用 SQLite Segment 存储取代 JSONL 持久化。该后端没有�
 - `shell.overlay`——frame 级 `Modal` 确认框，因此对话框的生命周期长于打开它的菜单行；
 - `ARCHIVE_MANAGER_REMOTE`——`workspaceRegistry/deleteSession` 描述符，strict codec 遵循生成的 `{ mode: 'strict', typeSymbol, create() }` 契约，并用无依赖 shim 实现（bundle 内不引入第二份 zod）。
 
-`apply` fiber 为 async：先 `$mount` Remote contribution 再注册 slots，随后用 `ctx.get("remote.workspaceRegistry")` 显式读取（若把 `remote.workspaceRegistry` 声明进 inject，会与同一 fiber 自身的 `$mount` 死锁）。
+`apply` fiber 为 async：先 `$mount` Remote contribution 再注册 slots，随后用 `ctx.get("remote:workspaceRegistry")` 显式读取（若把 `remote:workspaceRegistry` 声明进 inject，会与同一 fiber 自身的 `$mount` 死锁）。
 
 ## 项目结构
 
