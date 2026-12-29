@@ -13,7 +13,7 @@ window.__ModuleLoader__.load({
 			"menu.deleteSession": "删除会话",
 			"shortcut.noSession": "请先选择一个会话",
 			"dialog.title": "删除会话",
-			"dialog.desc": "此操作不可撤销：会话记录、工作区记账、归档标记与投影缓存都会被永久删除；该会话派生的子代理会话一并删除。",
+			"dialog.desc": "此操作不可撤销：会话记录、工作区记账、归档标记与投影缓存都会被永久删除；该会话派生的子代理会话与侧边会话一并删除。",
 			"dialog.warning": "分叉出的会话是独立会话，不会被一并删除。",
 			"dialog.confirm": "永久删除",
 			"dialog.cancel": "取消",
@@ -25,7 +25,7 @@ window.__ModuleLoader__.load({
 			"menu.deleteSession": "Delete session",
 			"shortcut.noSession": "Select a session first",
 			"dialog.title": "Delete session",
-			"dialog.desc": "This cannot be undone: the session log, its workspace accounting, its archive marker, and its projection-cache row are permanently removed. Subagent sessions derived from it are deleted too.",
+			"dialog.desc": "This cannot be undone: the session log, its workspace accounting, its archive marker, and its projection-cache row are permanently removed. Subagent sessions and side conversations derived from it are deleted too.",
 			"dialog.warning": "Forked sessions are independent and are never deleted with it.",
 			"dialog.confirm": "Delete permanently",
 			"dialog.cancel": "Cancel",
@@ -184,9 +184,9 @@ window.__ModuleLoader__.load({
 		/** One Remote call through the namespace this plugin mounted. */
 		async function callDelete(ctx, sessionId) {
 			// `ctx.get` rather than a property chain: this fiber performs the
-			// `$mount` itself, so declaring `remote.workspaceRegistry` in inject
+			// `$mount` itself, so declaring `remote:workspaceRegistry` in inject
 			// would make the fiber wait for what it is about to install.
-			const registry = ctx.get("remote.workspaceRegistry");
+			const registry = ctx.get("remote:workspaceRegistry");
 			if (registry === void 0) throw new Error("archive-manager: the workspaceRegistry Remote namespace is not mounted");
 			const result = await registry.deleteSession(sessionId);
 			if (result.ok !== true) throw result.error;

@@ -6,7 +6,7 @@
 // `node --test test/*.test.mjs`) from the dsh-archive-manager directory.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, realpathSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, realpathSync, existsSync, rmSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -94,7 +94,8 @@ function buildRoot({ headers = [], workspaces = {}, archived = [], live = [] } =
 		...record
 	}])));
 	const global = { initialized: true, workspaceIds: Object.keys(workspacesCanonical), archivedSessionIds: [...archived], pinnedSessionIds: [] };
-	const domain = new FakeDomain({ workspaces: table }, global);
+	const environments = new FakeTable();
+	const domain = new FakeDomain({ workspaces: table, environments }, global);
 	const persistence = {
 		headers: [...canonicalHeaders],
 		// The current DSH persistence contract answers listing SNAPSHOT records
@@ -140,7 +141,26 @@ function buildRoot({ headers = [], workspaces = {}, archived = [], live = [] } =
 	ctx.provide("sessionProjectionCache", projCache);
 	ctx.provide("sessions", sessions);
 	ctx.provide("spillStore", { root: join(root, "spill") });
-	return { ctx, root, table, domain, global, persistence, projCache, cacheCalls, sessions, located };
+	return { ctx, root, table, environments, domain, global, persistence, projCache, cacheCalls, sessions, located };
+}
+
+/** Let the fake persistence take the shipped JSONL deletion path. */
+function enableShippedDeletion(env) {
+	env.persistence.capabilities = () => ({ delete: true });
+	env.persistence.reserveDeletion = async (id) => {
+		let closed = false;
+		return {
+			async delete() {
+				if (closed) throw new Error(`reservation for ${id} is already closed`);
+				closed = true;
+				env.persistence.headers = env.persistence.headers.filter((header) => header.id !== id);
+				const located = env.located.get(id);
+				if (located !== void 0) rmSync(join(located, ".."), { recursive: true, force: true });
+			},
+			async release() { closed = true; },
+			async [Symbol.asyncDispose]() { this.release(); }
+		};
+	};
 }
 
 async function mountWorkspaceRegistry(env) {
@@ -158,7 +178,7 @@ function workspace(path, sessionIds) {
 }
 
 const A = "ws-a", B = "ws-b";
-const s1 = SID(1), s2 = SID(2), s3 = SID(3), s4 = SID(4), s5 = SID(5), sLive = SID(6), sUnknown = SID(99);
+const s1 = SID(1), s2 = SID(2), s3 = SID(3), s4 = SID(4), s5 = SID(5), s6 = SID(6), sLive = SID(7), sUnknown = SID(99);
 const cwdA = "D:\\proj-a", cwdB = "D:\\proj-b";
 
 test("workspace registry init with the fakes", async () => {
@@ -310,6 +330,52 @@ test("deleteSession cascades to SUBAGENT children (origin = subagent) but never 
 	assert.deepEqual(env.table.get(A).sessionIds, [s2], "the fork branch survives");
 	assert.equal(existsSync(env.located.get(s5)), false, "cascade child transcript dir removed");
 	assert.equal(existsSync(env.located.get(s2)), true, "fork branch transcript dir kept");
+});
+
+test("shipped deletion owns the cascade and the archive manager keeps its cleanup", async () => {
+	const env = buildRoot({
+		headers: [
+			header(s1, cwdA),
+			header(s5, cwdA, { parentSession: s1, origin: "subagent" }),
+			header(s6, cwdA, { parentSession: s1, origin: "side" }),
+			header(s2, cwdA, { parentSession: s1 })
+		],
+		workspaces: { [A]: workspace("D:\\proj-a", [s1, s5, s6, s2]) },
+		archived: [s1]
+	});
+	enableShippedDeletion(env);
+	const frames = [];
+	env.ctx.on("api-session/removed", (id) => frames.push(id));
+	const registry = await mountWorkspaceRegistry(env);
+	assert.deepEqual(await registry.deleteSession(s1), { deleted: true });
+	assert.deepEqual(env.cacheCalls.deleted.sort(), [s1, s5, s6].sort());
+	assert.deepEqual(env.table.get(A).sessionIds, [s2], "the ordinary fork branch survives");
+	assert.equal(existsSync(env.located.get(s1)), false, "root transcript removed");
+	assert.equal(existsSync(env.located.get(s5)), false, "subagent transcript removed");
+	assert.equal(existsSync(env.located.get(s6)), false, "side conversation transcript removed");
+	assert.equal(existsSync(env.located.get(s2)), true, "fork transcript kept");
+	assert.deepEqual(env.global.archivedSessionIds, [], "archive marker cleared by the shipped delete");
+	assert.deepEqual(frames.sort(), [s1, s5, s6].sort(), "each cold deletion relays one removal frame");
+});
+
+test("shipped deletion detaches a live root before reserving and relays its removal once", async () => {
+	const liveSession = { id: sLive, header: header(sLive, cwdA), events: [] };
+	const env = buildRoot({
+		headers: [header(s1, cwdA), header(sLive, cwdA)],
+		workspaces: { [A]: workspace("D:\\proj-a", [s1, sLive]) },
+		live: [liveSession]
+	});
+	enableShippedDeletion(env);
+	env.ctx.on("session/disposed", (session) => env.ctx.emit("api-session/removed", session.id));
+	const frames = [];
+	env.ctx.on("api-session/removed", (id) => frames.push(id));
+	const registry = await mountWorkspaceRegistry(env);
+	await registry.deleteSession(sLive);
+	assert.deepEqual(env.sessions.flushed, [sLive]);
+	assert.deepEqual(env.sessions.detached, [sLive]);
+	assert.deepEqual(env.cacheCalls.deleted, [sLive]);
+	assert.deepEqual(frames, [sLive], "the disposal relay is the only frame sent");
+	assert.deepEqual(registry.get(A).sessionIds, [s1]);
 });
 
 test("ArchiveProjectionCache delete(id) + whenIdle ordering", async () => {
@@ -599,7 +665,8 @@ function buildSqliteRoot({ root, database, headers, workspaces = {}, archived = 
 		archivedSessionIds: [...archived],
 		pinnedSessionIds: []
 	};
-	const domain = new FakeDomain({ workspaces: table }, global);
+	const environments = new FakeTable();
+	const domain = new FakeDomain({ workspaces: table, environments }, global);
 	const persistence = {
 		sqlite: { path: database },
 		list: async () => sqliteHeaders(database).map((header) => ({ header })),
@@ -619,7 +686,7 @@ function buildSqliteRoot({ root, database, headers, workspaces = {}, archived = 
 	});
 	ctx.provide("sessionPersistence", persistence);
 	ctx.provide("sessionProjectionCache", projCache);
-	return { ctx, root, database, table, global, persistence, projCache, cacheCalls, headers };
+	return { ctx, root, database, table, environments, global, persistence, projCache, cacheCalls, headers };
 }
 
 /** Write the routing records the SQLite backend publishes after its first commit. */

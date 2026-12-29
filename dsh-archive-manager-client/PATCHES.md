@@ -54,8 +54,8 @@ with exactly two runtime requires, both from the shell's platform seed table:
 `apply` is async: it registers the dictionary, `await`s `ctx.remote.$mount`,
 then registers the two slots, and returns a disposer that clears the pending
 request and withdraws the contribution. Reads use
-`ctx.get("remote.workspaceRegistry")` rather than a property chain — this fiber
-performs the `$mount` itself, so declaring `remote.workspaceRegistry` in
+`ctx.get("remote:workspaceRegistry")` rather than a property chain — this fiber
+performs the `$mount` itself, so declaring `remote:workspaceRegistry` in
 `inject` would make it wait for what it is about to install.
 
 ## Why Typert Remote instead of extending `/api/workspace.*`

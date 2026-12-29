@@ -46,15 +46,15 @@ npx @deepseek-ai/dsh web
 
 This installs the single npm package through the DSH CLI, which applies the package's root `cordis.patch.yml` (disables the stock `workspace` and `session-projection-cache` rows; inserts `workspace-archive-manager`, `session-projection-cache-archive-manager`, and `ui-workspace-archive-manager`). The stock `ui-workspace` row is left enabled.
 
-The plugin declares and is verified against DSH `~0.3.0-rc.2` in `engines.dsh`, which alone decides compatibility: the harness refuses the bundle when the running runtime falls outside that range, so a version built for one line is never loaded into another. Its `@deepseek-ai/dsh*` peer ranges still name the release line it is built and tested against.
+The plugin declares and is verified against DSH `^0.4.1-alpha.1` in `engines.dsh`, which alone decides compatibility: the harness refuses the bundle when the running runtime falls outside that range, so a version built for one line is never loaded into another. Its `@deepseek-ai/dsh*` peer ranges still name the release line it is built and tested against.
 
 ## Overview
 
-Deleting a session in DSH touches several independent stores whose ordering matters, and DSH's own UI deliberately offers no delete action: a live session must be flushed and detached first (or the browser keeps a composer bound to a session that no longer exists), and the projection cache writes one final checkpoint on disposal, which would resurrect a row deleted too early.
+DSH 0.4.1-alpha.1 ships permanent deletion in `WorkspaceRegistry` for backends that support it, but its Web UI still offers no delete action and the shipped deletion leaves the projection cache and session-scoped spill data behind. A live session must be flushed and detached first (or the browser keeps a composer bound to a session that no longer exists), and the projection cache writes one final checkpoint on disposal, which would resurrect a row deleted too early.
 
 **Archive Manager** solves this with one small, disciplined layer:
 
-- **One serialized deletion flow** — `deleteSession` runs inside the registry's operation queue with strict ordering: flush → detach (`session/disposed`) → wait for the projection cache's dispose write-behind (`whenIdle`) → remove the persisted session (JSONL transcript directory, or SQLite rows plus routing record) → clear the archive and pin markers → remove workspace accounting → delete the cache row → best-effort subagent cascade + spill cleanup. Every failing step is idempotent and re-runnable, so a retry heals a half-delete; a retry of an already completed delete reports the session as unknown, the shipped error contract the browser already handles.
+- **One serialized deletion flow** — `deleteSession` runs inside the registry's operation queue. On JSONL it flushes and detaches the deletion set's live sessions, delegates the durable removal to DSH's `WorkspaceRegistry.deleteSession` (session-stop dispatch, write reservations, subagent and side-conversation cascade, `workspace/session-deleted` announcement), then waits for the projection cache's dispose write-behind (`whenIdle`), deletes the cache rows and spill data, and relays removal frames for cold sessions. On SQLite, where DSH refuses deletion, the plugin's own fallback removes the rows and routing records, clears archive and pin markers, removes workspace accounting, deletes cache rows, and cascades descendants. Every failing step is idempotent and re-runnable, so a retry heals a half-delete; a retry of an already completed delete reports the session as unknown, the shipped error contract the browser already handles.
 - **No duplicated UI** — archived sessions, their filter, their styling, and unarchiving stay entirely with the official `ui-workspace` surface; this plugin adds only the action DSH does not have.
 
 ## Key Properties
@@ -118,7 +118,7 @@ The method is exported as a Typert Remote endpoint through the service's `typert
 
 ### Private-member adapters
 
-All private access to shipped services lives in `dsh-archive-manager-workspace/lib/adapters.js`; each adapter names the member, the DSH 0.3 source location, and the public alternative that was checked first:
+All private access to shipped services lives in `dsh-archive-manager-workspace/lib/adapters.js`; each adapter names the member, the DSH 0.4.1-alpha.1 source location, and the public alternative that was checked first. The shipped JSONL deletion path uses only public API; these adapters serve the SQLite fallback:
 
 | Adapter | Private member | Why no public path exists |
 |---|---|---|
@@ -132,7 +132,7 @@ Everything else uses public API: `sessions.flush`, `workspace.detachSession`, `s
 
 ### SQLite support and schema risk
 
-DSH 0.3 can persist sessions in the SQLite Segment store instead of JSONL. That backend exposes no public delete — `SessionPersistence` has `create`/`open`/`flush`/`stat`/`list` only, and the Segment rows are guarded by append-only triggers. With the user-approved internal connection, `dsh-archive-manager-workspace/lib/sqlite.js` deletes one session in a single `BEGIN IMMEDIATE` transaction on the database file:
+DSH 0.3 and later can persist sessions in the SQLite Segment store instead of JSONL. That backend exposes no public delete — `SessionPersistence` has `create`/`open`/`flush`/`stat`/`list` only, and the Segment rows are guarded by append-only triggers. With the user-approved internal connection, `dsh-archive-manager-workspace/lib/sqlite.js` deletes one session in a single `BEGIN IMMEDIATE` transaction on the database file:
 
 - it waits on the provider's 5 s busy timeout and takes no exclusive lock, so a running Host keeps writing other sessions under WAL;
 - it deletes the `sessions` row, then every row that references the segments no surviving session reaches (`events`, `segment_paths`, `cold_segments`, derived tables), then those segments — a fork child's shared prefix is kept until its last referencing session is gone, and the same pass reclaims what an earlier cascade left behind;
@@ -150,7 +150,7 @@ A hand-written, self-registering bundle (`window.__ModuleLoader__.load({ id, fac
 - `shell.overlay` — the frame-wide `Modal` confirmation, so the dialog outlives the menu row that opened it;
 - `ARCHIVE_MANAGER_REMOTE` — the `workspaceRegistry/deleteSession` descriptor, whose strict codecs follow the generated `{ mode: 'strict', typeSymbol, create() }` contract with dependency-free shims (no second zod copy in the bundle).
 
-The `apply` fiber is async: it `$mount`s the Remote contribution before registering slots, then reads `ctx.get("remote.workspaceRegistry")` explicitly (declaring `remote.workspaceRegistry` in inject would deadlock with the same fiber performing the mount).
+The `apply` fiber is async: it `$mount`s the Remote contribution before registering slots, then reads `ctx.get("remote:workspaceRegistry")` explicitly (declaring `remote:workspaceRegistry` in inject would deadlock with the same fiber performing the mount).
 
 ## Project Structure
 

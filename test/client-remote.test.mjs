@@ -2,7 +2,7 @@
 //
 // Mounts the REAL client typert registry and api-gateway bundles, $mounts the
 // archive-manager contribution from a plugin fiber (like the bundle's own
-// apply), and verifies that `ctx.get("remote.workspaceRegistry")` resolves and
+// apply), and verifies that `ctx.get("remote:workspaceRegistry")` resolves and
 // dispatches through `connection.rpc.call` — while the proxy property path
 // indeed requires the service name in inject (and cannot be declared by the
 // mounting fiber).
@@ -109,7 +109,7 @@ test("$mount registers the namespace; ctx.get resolves it and dispatches through
 	});
 	await fiber;
 	try {
-		const registry = root.get("remote.workspaceRegistry");
+		const registry = root.get("remote:workspaceRegistry");
 		assert.ok(registry !== void 0, "namespace service resolves via ctx.get");
 		const result = await registry.deleteSession("s1");
 		assert.deepEqual(result, { ok: true, value: { deleted: true } });
@@ -141,7 +141,7 @@ test("proxy property path (ctx.remote.workspaceRegistry) without inject declares
 
 test("proxy property path works when the service name is declared in inject (consumer pattern)", async () => {
 	const fiber = root.plugin({
-		inject: ["remote", "typert", "remote.workspaceRegistry"],
+		inject: ["remote", "typert", "remote:workspaceRegistry"],
 		apply: async (ctx) => {
 			// a consumer fiber never mounts the contribution itself; here the
 			// root-mounted namespace (previous tests) satisfies the inject
